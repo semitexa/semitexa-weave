@@ -39,6 +39,7 @@ final class NodeMapper implements ResourceModelMapperInterface
             updatedAt: $resourceModel->updated_at,
             ref: $resourceModel->ext_ref,
             tenantId: $resourceModel->tenant_id,
+            ownerId: $resourceModel->owner_id,
         );
     }
 
@@ -63,6 +64,7 @@ final class NodeMapper implements ResourceModelMapperInterface
             created_at: $domainModel->getCreatedAt() ?? $now,
             updated_at: $domainModel->getUpdatedAt() ?? $now,
             token_key: $domainModel->tokenKey(),
+            owner_id: $domainModel->getOwnerId(),
         );
     }
 

@@ -21,11 +21,12 @@ use Semitexa\Orm\Metadata\HasRelationReferences;
  * tenant_id leads the unique index: without it one tenant's triple blocked the
  * same triple in every other tenant, which told a caller that the edge existed
  * and let it stop another tenant's write. An install created before that moves
- * over with `orm:sync --allow-destructive` (the index is dropped and re-added
- * under the same name; no row can conflict, the wider key only relaxes it).
+ * over with `orm:sync` (the index is dropped and re-added under the same
+ * name; no row can conflict, the wider key only relaxes it). `owner_id` joins
+ * it the same way: each account's edges are its own.
  */
 #[FromTable(name: 'weave_edge')]
-#[Index(columns: ['tenant_id', 'from_id', 'to_id', 'relation'], unique: true, name: 'uniq_weave_edge_triple')]
+#[Index(columns: ['tenant_id', 'owner_id', 'from_id', 'to_id', 'relation'], unique: true, name: 'uniq_weave_edge_triple')]
 #[Index(columns: ['from_id'], name: 'idx_weave_edge_from')]
 #[Index(columns: ['to_id'], name: 'idx_weave_edge_to')]
 #[TenantScoped(strategy: 'same_storage', column: 'tenant_id')]
@@ -63,6 +64,12 @@ final readonly class EdgeResource
 
         #[Column(type: MySqlType::Datetime)]
         public \DateTimeImmutable $updated_at,
+        /**
+         * The account whose graph this row belongs to; '' is the site's shared
+         * graph, which every account reads and only an unbound store writes.
+         */
+        #[Column(type: MySqlType::Varchar, length: 64, default: '')]
+        public string $owner_id = '',
     ) {
     }
 }

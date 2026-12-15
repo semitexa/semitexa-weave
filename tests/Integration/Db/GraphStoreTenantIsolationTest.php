@@ -39,15 +39,15 @@ final class GraphStoreTenantIsolationTest extends TestCase
         $db->execute(
             'CREATE TABLE weave_node (
                 id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,
-                token_key TEXT, ext_ref TEXT, properties_json TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                token_key TEXT, ext_ref TEXT, properties_json TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, kind, title_key)');
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, ext_ref)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, owner_id, kind, title_key)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, owner_id, ext_ref)');
         $db->execute(
             'CREATE TABLE weave_edge (
                 id TEXT PRIMARY KEY, tenant_id TEXT, from_id TEXT NOT NULL, to_id TEXT NOT NULL, relation TEXT NOT NULL,
-                weight INTEGER NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                weight INTEGER NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
         // The index EdgeResource declares, not a copy of it: these tests are
@@ -96,7 +96,7 @@ final class GraphStoreTenantIsolationTest extends TestCase
     #[Test]
     public function the_unique_edge_index_is_per_tenant(): void
     {
-        self::assertSame(['tenant_id', 'from_id', 'to_id', 'relation'], $this->declaredEdgeTripleColumns());
+        self::assertSame(['tenant_id', 'owner_id', 'from_id', 'to_id', 'relation'], $this->declaredEdgeTripleColumns());
     }
 
     #[Test]
@@ -116,8 +116,12 @@ final class GraphStoreTenantIsolationTest extends TestCase
         self::assertSame(70, $edge->getWeight(), 'Acme wrote its own edge, it did not converge onto the Globex row.');
         self::assertSame(1, $store->counts()['edges'], 'Acme holds its own edge.');
 
+        // verify:accept-test-change the planted Globex row joins Acme's nodes, so Globex cannot read it and counts() now counts what is read (CodeRabbit, weave#12); the row itself is checked in the table
         $this->ctx->switchTo('globex');
-        self::assertSame(1, $store->counts()['edges'], 'Globex still holds only its own row.');
+        self::assertSame(0, $store->counts()['edges'], 'Globex reads no edge between Acme\'s nodes.');
+        $rows = $this->orm->getAdapter()->execute("SELECT weight FROM weave_edge WHERE tenant_id = 'globex'")->rows;
+        self::assertCount(1, $rows, 'Globex still holds only its own row.');
+        self::assertEquals(100, $rows[0]['weight'] ?? null, 'Globex keeps its own weight: Acme did not write onto it.');
     }
 
     #[Test]

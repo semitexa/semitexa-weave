@@ -7,7 +7,7 @@ namespace Semitexa\Weave\Application\Console\Command;
 use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
-use Semitexa\Weave\Domain\Contract\GraphStoreInterface;
+use Semitexa\Weave\Domain\Contract\OwnedGraphStoreInterface;
 use Semitexa\Weave\Domain\Model\TitleKey;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -28,17 +28,31 @@ use Symfony\Component\Console\Output\OutputInterface;
 final class WeaveDedupCommand extends BaseCommand
 {
     #[InjectAsReadonly]
-    protected GraphStoreInterface $graph;
+    protected OwnedGraphStoreInterface $graph;
 
     protected function configure(): void
     {
         $this->addOption('apply', null, InputOption::VALUE_NONE, 'Actually merge (default is a dry-run report).');
+        $this->addOption('owner', null, InputOption::VALUE_REQUIRED, 'Clean one account\'s graph (its id) instead of the site\'s shared one.');
         $this->addOption('merge', null, InputOption::VALUE_REQUIRED, 'Explicit targeted merge: <keepId>:<dropId> (works across kinds — the kept node\'s kind wins).');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $apply = (bool) $input->getOption('apply');
+        // Each account's graph is its own: a merge never crosses from one to another.
+        // Only an absent --owner means the shared graph; an empty or bad one is a mistake, never it.
+        $owner = $input->getOption('owner');
+        $graph = $this->graph;
+        if ($owner !== null) {
+            try {
+                $graph = $this->graph->forOwner(is_string($owner) ? $owner : '');
+            } catch (\InvalidArgumentException $e) {
+                $output->writeln('<error>--owner: ' . $e->getMessage() . '</error>');
+
+                return Command::INVALID;
+            }
+        }
 
         // Explicit targeted merge — the escape hatch for cross-kind duplicates
         // the automatic sweep deliberately refuses to touch.
@@ -50,13 +64,22 @@ final class WeaveDedupCommand extends BaseCommand
 
                 return Command::FAILURE;
             }
-            $this->graph->mergeNodes($keepId, $dropId);
+            foreach ([$keepId, $dropId] as $id) {
+                if ($graph->node($id)?->getOwnerId() !== $graph->ownerId()) {
+                    $output->writeln('<error>' . $id . ' is not a node of this graph' . ($graph->ownerId() !== '' ? ' (--owner=' . $graph->ownerId() . ')' : '') . '.</error>');
+
+                    return Command::FAILURE;
+                }
+            }
+            $graph->mergeNodes($keepId, $dropId);
             $output->writeln('Merged ' . $dropId . ' into ' . $keepId . '.');
 
             return Command::SUCCESS;
         }
 
-        $nodes = $this->graph->graph(500)['nodes'];
+        // Only the graph being cleaned, limited after the owner filter: a bound
+        // store also reads the shared one, which it may not merge.
+        $nodes = $graph->ownNodes(500);
 
         /** @var array<string, list<\Semitexa\Weave\Domain\Model\Node>> $clusters */
         $clusters = [];
@@ -80,7 +103,7 @@ final class WeaveDedupCommand extends BaseCommand
             ));
             if ($apply) {
                 foreach ($cluster as $dup) {
-                    $this->graph->mergeNodes($keep->getId(), $dup->getId());
+                    $graph->mergeNodes($keep->getId(), $dup->getId());
                 }
             }
         }

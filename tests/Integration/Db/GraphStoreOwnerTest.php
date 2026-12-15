@@ -1,0 +1,282 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Weave\Tests\Integration\Db;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Weave\Application\Console\Command\WeaveDedupCommand;
+use Semitexa\Weave\Application\Service\GraphStore;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
+use Semitexa\Weave\Domain\Enum\NodeKind;
+use Semitexa\Weave\Domain\Exception\UnknownNodeException;
+use Semitexa\Weave\Domain\Model\Edge;
+use Semitexa\Weave\Domain\Model\Node;
+
+/**
+ * Each account has its own graph beside the site's shared one. A store bound
+ * with forOwner() reads its own rows and the shared ones, writes only its own,
+ * and finds another account's rows nowhere: not by id, title, ref, search,
+ * traversal or count, and never as something to converge onto, rename,
+ * remove or merge (tk-os-console-private-per-user).
+ */
+final class GraphStoreOwnerTest extends TestCase
+{
+    private OrmManager $orm;
+
+    protected function setUp(): void
+    {
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        $db = $this->orm->getAdapter();
+        $db->execute(
+            'CREATE TABLE weave_node (
+                id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,
+                token_key TEXT, ext_ref TEXT, properties_json TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
+            )',
+        );
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, owner_id, kind, title_key)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, owner_id, ext_ref)');
+        $db->execute(
+            'CREATE TABLE weave_edge (
+                id TEXT PRIMARY KEY, tenant_id TEXT, from_id TEXT NOT NULL, to_id TEXT NOT NULL, relation TEXT NOT NULL,
+                weight INTEGER NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
+            )',
+        );
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_edge_triple ON weave_edge (tenant_id, owner_id, from_id, to_id, relation)');
+    }
+
+    private function site(): GraphStore
+    {
+        $store = new GraphStore();
+        (new \ReflectionProperty(GraphStore::class, 'orm'))->setValue($store, $this->orm);
+
+        return $store;
+    }
+
+    #[Test]
+    public function two_accounts_each_hold_their_own_node_of_one_title_and_one_ref(): void
+    {
+        $anna = $this->site()->forOwner('anna');
+        $bohdan = $this->site()->forOwner('bohdan');
+
+        $annaSelf = $anna->upsertNodeByRef(NodeKind::Person, 'os:self', 'Я', ['name' => 'Anna']);
+        $bohdanSelf = $bohdan->upsertNodeByRef(NodeKind::Person, 'os:self', 'Я', ['name' => 'Bohdan']);
+        $annaTopic = $anna->upsertNode(NodeKind::Topic, 'Semitexa documentation');
+        $bohdanTopic = $bohdan->upsertNode(NodeKind::Topic, 'documentation for Semitexa');
+
+        self::assertNotSame($annaSelf->getId(), $bohdanSelf->getId());
+        self::assertNotSame($annaTopic->getId(), $bohdanTopic->getId(), 'near-duplicates converge within one graph only');
+        self::assertSame(['anna', 'bohdan'], [$annaSelf->getOwnerId(), $bohdanSelf->getOwnerId()]);
+        self::assertSame(['name' => 'Anna'], $anna->nodeByRef('os:self')?->getProperties());
+        self::assertSame(['name' => 'Bohdan'], $bohdan->nodeByRef('os:self')?->getProperties());
+        self::assertNull($this->site()->nodeByRef('os:self'), 'the shared graph holds no one\'s self');
+    }
+
+    #[Test]
+    public function an_account_reads_its_own_and_the_shared_graph_and_nothing_of_another(): void
+    {
+        $shared = $this->site()->upsertNodeByRef(NodeKind::Page, 'cms:page:1', 'Home');
+        $anna = $this->site()->forOwner('anna');
+        $bohdan = $this->site()->forOwner('bohdan');
+        $annaNote = $anna->upsertNode(NodeKind::Topic, 'Anna private plan');
+        $anna->addEdge($annaNote->getId(), $shared->getId(), 'about');
+        $bohdanNote = $bohdan->upsertNode(NodeKind::Topic, 'Bohdan private plan');
+
+        self::assertSame(['Anna private plan'], self::titles($anna->search('private')));
+        self::assertSame(['Bohdan private plan'], self::titles($bohdan->search('private')));
+        self::assertNull($anna->node($bohdanNote->getId()));
+        self::assertSame('Home', $anna->node($shared->getId())?->getTitle());
+        self::assertSame('Home', $anna->nodeByRef('cms:page:1')?->getTitle(), 'a shared mirror is found by its ref');
+        self::assertSame(['nodes' => 2, 'edges' => 1], $anna->counts());
+        self::assertSame(['nodes' => 2, 'edges' => 0], $bohdan->counts());
+        self::assertSame(['nodes' => 1, 'edges' => 0], $this->site()->counts(), 'the site sees only the shared graph');
+        self::assertEqualsCanonicalizing(['Anna private plan', 'Home'], self::titles($anna->graph()['nodes']));
+        self::assertEqualsCanonicalizing(['Bohdan private plan', 'Home'], self::titles($bohdan->graph()['nodes']));
+
+        // Anna's edge to the shared page is hers: Bohdan's view of the page has no edge.
+        self::assertSame([], $bohdan->neighborhood($shared->getId())['edges']);
+        self::assertSame(['Anna private plan'], self::titles($anna->neighborhood($shared->getId())['neighbors']));
+        self::assertSame([], $bohdan->neighborhood($annaNote->getId())['edges']);
+        self::assertNull($bohdan->neighborhood($annaNote->getId())['node']);
+        self::assertSame(['nodes' => [], 'edges' => []], $bohdan->subgraph($annaNote->getId()));
+    }
+
+    #[Test]
+    public function an_account_never_converges_onto_a_shared_or_foreign_node(): void
+    {
+        $shared = $this->site()->upsertNode(NodeKind::Project, 'Semitexa', ['site' => true]);
+        $bohdan = $this->site()->forOwner('bohdan')->upsertNode(NodeKind::Project, 'Semitexa', ['bohdan' => true]);
+        $anna = $this->site()->forOwner('anna')->upsertNode(NodeKind::Project, 'Semitexa', ['anna' => true]);
+
+        self::assertSame(3, count(array_unique([$shared->getId(), $bohdan->getId(), $anna->getId()])));
+        self::assertSame(['site' => true], $this->site()->node($shared->getId())?->getProperties(), 'the shared node took nothing in');
+        self::assertSame(['bohdan' => true], $this->site()->forOwner('bohdan')->node($bohdan->getId())?->getProperties());
+    }
+
+    #[Test]
+    public function an_account_cannot_rename_remove_or_merge_what_is_not_its_own(): void
+    {
+        $shared = $this->site()->upsertNode(NodeKind::Topic, 'Site map');
+        $bohdan = $this->site()->forOwner('bohdan');
+        $foreign = $bohdan->upsertNode(NodeKind::Topic, 'Bohdan only');
+        $foreignEdge = $bohdan->addEdge($foreign->getId(), $shared->getId(), 'about');
+        $anna = $this->site()->forOwner('anna');
+        $own = $anna->upsertNode(NodeKind::Topic, 'Anna only');
+
+        self::assertNull($anna->updateNode($shared->getId(), 'Renamed'), 'shared is read-only to an account');
+        self::assertNull($anna->updateNode($foreign->getId(), 'Renamed'));
+        $anna->removeNode($shared->getId());
+        $anna->removeNode($foreign->getId());
+        $anna->removeEdge($foreignEdge->getId());
+        $anna->mergeNodes($own->getId(), $shared->getId());
+        $anna->mergeNodes($own->getId(), $foreign->getId());
+        $anna->mergeNodes($foreign->getId(), $own->getId());
+
+        self::assertSame('Site map', $this->site()->node($shared->getId())?->getTitle());
+        self::assertSame('Bohdan only', $bohdan->node($foreign->getId())?->getTitle());
+        self::assertSame('Anna only', $anna->node($own->getId())?->getTitle());
+        self::assertSame([$foreignEdge->getId()], array_map(static fn (Edge $e): string => $e->getId(), $bohdan->neighborhood($foreign->getId())['edges']));
+
+        try {
+            $anna->addEdge($own->getId(), $foreign->getId(), 'knows');
+            self::fail('an edge to another account\'s node is refused');
+        } catch (UnknownNodeException) {
+        }
+    }
+
+    #[Test]
+    public function an_account_changes_its_own_and_ownership_survives_every_write(): void
+    {
+        $anna = $this->site()->forOwner('anna');
+        $a = $anna->upsertNode(NodeKind::Topic, 'Alpha');
+        $b = $anna->upsertNode(NodeKind::Topic, 'Alpha draft');
+        $c = $anna->upsertNode(NodeKind::Topic, 'Gamma');
+        $anna->addEdge($b->getId(), $c->getId(), 'relates_to');
+
+        self::assertSame('Alpha renamed', $anna->updateNode($a->getId(), 'Alpha renamed')?->getTitle());
+        $anna->upsertNode(NodeKind::Topic, 'Alpha renamed', ['more' => 1]);
+        $anna->mergeNodes($a->getId(), $b->getId());
+
+        $hood = $anna->neighborhood($a->getId());
+        self::assertSame(['anna'], array_values(array_unique(array_map(static fn (Edge $e): string => $e->getOwnerId(), $hood['edges']))));
+        self::assertSame(['Gamma'], self::titles($hood['neighbors']));
+        self::assertSame('anna', $anna->node($a->getId())?->getOwnerId());
+        self::assertSame(['nodes' => 0, 'edges' => 0], $this->site()->counts(), 'nothing of Anna\'s leaked into the shared graph');
+
+        $anna->removeNode($c->getId());
+        self::assertSame(['nodes' => 1, 'edges' => 0], $anna->counts());
+    }
+
+    /**
+     * A node that moves from the shared graph to one account (the OS hands its
+     * pre-owner nodes over) keeps the edges others drew to it out of their sight.
+     */
+    #[Test]
+    public function an_edge_is_read_only_with_both_ends_readable(): void
+    {
+        $page = $this->site()->upsertNode(NodeKind::Topic, 'Page');
+        $later = $this->site()->upsertNode(NodeKind::Topic, 'Later private');
+        $this->site()->addEdge($page->getId(), $later->getId(), 'links');
+        $this->orm->getAdapter()->execute("UPDATE weave_node SET owner_id = 'anna' WHERE id = '" . $later->getId() . "'");
+
+        $bohdan = $this->site()->forOwner('bohdan');
+        self::assertSame([], $bohdan->neighborhood($page->getId())['edges']);
+        self::assertSame([], $bohdan->graph()['edges']);
+        self::assertCount(1, $this->site()->forOwner('anna')->graph()['edges']);
+        // Counted the way it is read (CodeRabbit, weave#12).
+        self::assertSame(0, $bohdan->counts()['edges']);
+        self::assertSame(0, $this->site()->counts()['edges']);
+        self::assertSame(1, $this->site()->forOwner('anna')->counts()['edges']);
+    }
+
+    /** CodeRabbit, weave#12: the shared graph's newer rows used up the limit before the owner filter ran. */
+    #[Test]
+    public function own_nodes_are_the_owner_s_only_limited_after_the_filter(): void
+    {
+        $anna = $this->site()->forOwner('anna');
+        $anna->upsertNode(NodeKind::Topic, 'Anna old');
+        $anna->upsertNode(NodeKind::Topic, 'Anna older');
+        $this->orm->getAdapter()->execute("UPDATE weave_node SET updated_at = '2000-01-01 00:00:00'");
+        for ($i = 1; $i <= 3; $i++) {
+            $this->site()->upsertNode(NodeKind::Topic, 'Shared ' . $i);
+        }
+
+        $titles = array_map(static fn (Node $n): string => $n->getTitle(), $anna->ownNodes(2));
+        sort($titles);
+        self::assertSame(['Anna old', 'Anna older'], $titles);
+        self::assertCount(3, $this->site()->ownNodes());
+        self::assertSame([], $anna->ownNodes(0), 'a limit of 0 gives none, it is not raised to one');
+    }
+
+    #[Test]
+    public function dedup_refuses_an_empty_owner_and_a_merge_outside_the_graph(): void
+    {
+        $one = $this->site()->upsertNode(NodeKind::Topic, 'Docs');
+        $two = $this->site()->upsertNode(NodeKind::Project, 'Docs');
+        $command = new WeaveDedupCommand();
+        (new \ReflectionProperty(WeaveDedupCommand::class, 'graph'))->setValue($command, $this->site());
+
+        foreach (['', '   ', 'Anna'] as $owner) {
+            $tester = new CommandTester($command);
+            self::assertSame(Command::INVALID, $tester->execute(['--owner' => $owner, '--apply' => true]), var_export($owner, true));
+        }
+        $tester = new CommandTester($command);
+        self::assertSame(Command::FAILURE, $tester->execute(['--owner' => 'anna', '--merge' => $one->getId() . ':' . $two->getId()]));
+        self::assertStringContainsString('is not a node of this graph (--owner=anna)', $tester->getDisplay());
+
+        self::assertNotNull($this->site()->node($two->getId()), 'nothing was merged');
+        $tester = new CommandTester($command);
+        self::assertSame(Command::SUCCESS, $tester->execute(['--merge' => $one->getId() . ':' . $two->getId()]));
+        self::assertNull($this->site()->node($two->getId()));
+    }
+
+    #[Test]
+    public function the_site_merging_shared_nodes_keeps_each_accounts_edge_its_own(): void
+    {
+        $keep = $this->site()->upsertNode(NodeKind::Topic, 'Docs');
+        $drop = $this->site()->upsertNode(NodeKind::Project, 'Docs');
+        $anna = $this->site()->forOwner('anna');
+        $note = $anna->upsertNode(NodeKind::Topic, 'Anna note');
+        $anna->addEdge($note->getId(), $drop->getId(), 'about');
+
+        $this->site()->mergeNodes($keep->getId(), $drop->getId());
+
+        $edges = $anna->neighborhood($keep->getId())['edges'];
+        self::assertSame([[$note->getId(), $keep->getId(), 'anna']], array_map(static fn (Edge $e): array => [$e->getFromId(), $e->getToId(), $e->getOwnerId()], $edges));
+        self::assertSame(['nodes' => 1, 'edges' => 0], $this->site()->counts());
+    }
+
+    /**
+     * MySQL compares the owner column case- and accent-insensitively, ignoring
+     * some characters: '' = "\x01", "Alice" = "alice". Only an id that cannot
+     * collide that way names a graph; SQLite compares bytes, so the guard is
+     * what this pins.
+     */
+    #[Test]
+    public function only_an_id_that_cannot_collide_under_the_collation_names_a_graph(): void
+    {
+        foreach (['', '  ', "\x01", "\u{200B}", 'Alice', 'u1 ', "u1\x01", 'é', str_repeat('a', 65), 'a/b'] as $id) {
+            try {
+                $this->site()->forOwner($id);
+                self::fail('accepted ' . json_encode($id));
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        foreach (['0193f1c2-7a4e-7b1d-9c3e-2f6a8b9d0e1f', 'os-desktop', 'u1', 'a.b:c_d', str_repeat('a', 64)] as $id) {
+            self::assertSame($id, $this->site()->forOwner($id)->ownerId());
+        }
+    }
+
+    /**
+     * @param list<Node> $nodes
+     * @return list<string>
+     */
+    private static function titles(array $nodes): array
+    {
+        return array_map(static fn (Node $n): string => $n->getTitle(), $nodes);
+    }
+}

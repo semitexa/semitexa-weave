@@ -24,6 +24,11 @@
         "semitexa-module": {
             "name": "weave",
             "description": "Knowledge/relationship graph: typed nodes + edges, the organizing layer woven from OS activity"
+        },
+        "semitexa": {
+            "floors": {
+                "semitexa/orm": "next"
+            }
         }
     },
     "keywords": [

@@ -22,6 +22,8 @@ final readonly class Edge
         private ?\DateTimeImmutable $createdAt = null,
         private ?\DateTimeImmutable $updatedAt = null,
         private ?string $tenantId = null,
+        /** The account whose graph this is; '' is the site's shared graph (see OwnedGraphStoreInterface). */
+        private string $ownerId = '',
     ) {
     }
 
@@ -68,6 +70,12 @@ final readonly class Edge
     public function getTenantId(): ?string
     {
         return $this->tenantId;
+    }
+
+    /** The account whose graph this is; '' is the site's shared graph. */
+    public function getOwnerId(): string
+    {
+        return $this->ownerId;
     }
 
     /** @return array<string, mixed> */

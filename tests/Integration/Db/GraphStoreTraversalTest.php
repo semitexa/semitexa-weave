@@ -36,18 +36,18 @@ final class GraphStoreTraversalTest extends TestCase
         $real->execute(
             'CREATE TABLE weave_node (
                 id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL, title_key TEXT NOT NULL,
-                token_key TEXT, ext_ref TEXT, properties_json TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                token_key TEXT, ext_ref TEXT, properties_json TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $real->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, kind, title_key)');
-        $real->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, ext_ref)');
+        $real->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, owner_id, kind, title_key)');
+        $real->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, owner_id, ext_ref)');
         $real->execute(
             'CREATE TABLE weave_edge (
                 id TEXT PRIMARY KEY, tenant_id TEXT, from_id TEXT NOT NULL, to_id TEXT NOT NULL, relation TEXT NOT NULL,
-                weight INTEGER NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                weight INTEGER NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $real->execute('CREATE UNIQUE INDEX uniq_weave_edge_triple ON weave_edge (tenant_id, from_id, to_id, relation)');
+        $real->execute('CREATE UNIQUE INDEX uniq_weave_edge_triple ON weave_edge (tenant_id, owner_id, from_id, to_id, relation)');
 
         // Count queries only from here on — the counter wraps the real adapter.
         $this->counter = new CountingAdapter($real);
@@ -75,7 +75,11 @@ final class GraphStoreTraversalTest extends TestCase
         $queries = $this->counter->count;
 
         self::assertSame('Centre', $hood['node']?->getTitle());
-        self::assertCount(3, $hood['edges'], 'all edges touching the centre, incl. the orphan');
+        // An edge comes back only with both ends readable: the orphan's far end is no node.
+        self::assertSame(
+            [[$c, $n1], [$n2, $c]],
+            array_map(static fn ($e): array => [$e->getFromId(), $e->getToId()], $hood['edges']),
+        );
         $neighborTitles = array_map(static fn($n) => $n->getTitle(), $hood['neighbors']);
         sort($neighborTitles);
         self::assertSame(['N1', 'N2'], $neighborTitles, 'existing neighbours only — the ghost is dropped');
