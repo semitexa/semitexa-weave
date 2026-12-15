@@ -202,11 +202,25 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame(['nodes' => 1, 'edges' => 0], $this->site()->counts());
     }
 
+    /**
+     * MySQL compares the owner column case- and accent-insensitively, ignoring
+     * some characters: '' = "\x01", "Alice" = "alice". Only an id that cannot
+     * collide that way names a graph; SQLite compares bytes, so the guard is
+     * what this pins.
+     */
     #[Test]
-    public function the_shared_graph_is_the_unbound_store_never_an_account_named_empty(): void
+    public function only_an_id_that_cannot_collide_under_the_collation_names_a_graph(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        $this->site()->forOwner('  ');
+        foreach (['', '  ', "\x01", "\u{200B}", 'Alice', 'u1 ', "u1\x01", 'é', str_repeat('a', 65), 'a/b'] as $id) {
+            try {
+                $this->site()->forOwner($id);
+                self::fail('accepted ' . json_encode($id));
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        foreach (['0193f1c2-7a4e-7b1d-9c3e-2f6a8b9d0e1f', 'os-desktop', 'u1', 'a.b:c_d', str_repeat('a', 64)] as $id) {
+            self::assertSame($id, $this->site()->forOwner($id)->ownerId());
+        }
     }
 
     /**

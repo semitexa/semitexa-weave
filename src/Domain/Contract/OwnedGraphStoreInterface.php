@@ -29,8 +29,10 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
     /**
      * A copy of this store bound to one account's graph.
      *
-     * @throws \InvalidArgumentException on an empty id: the shared graph is the
-     *         unbound store, never an account named ''
+     * @throws \InvalidArgumentException unless the id is lowercase letters,
+     *         digits and "_.:-", up to 64 characters (a uuid's text form is):
+     *         the shared graph is the unbound store, never an account named '',
+     *         and the owner column compares case- and accent-insensitively
      */
     public function forOwner(string $ownerId): self;
 

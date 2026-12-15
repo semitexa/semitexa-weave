@@ -63,11 +63,19 @@ class GraphStore implements OwnedGraphStoreInterface
     /** The account this store is bound to; '' is the site's shared graph. */
     private string $ownerId = '';
 
+    /**
+     * The shape an account id must have to name a graph. The owner column
+     * compares under the table's case- and accent-insensitive collation, where
+     * '' equals "\x01" and "Alice" equals "alice": a looser id could match the
+     * shared graph or another account's rows (Fable, tk-os-console-private-per-user).
+     * Lowercase, as a uuid's text form is, and never folded here.
+     */
+    private const OWNER_ID = '/^[a-z0-9][a-z0-9_.:-]{0,63}$/D';
+
     public function forOwner(string $ownerId): static
     {
-        $ownerId = trim($ownerId);
-        if ($ownerId === '') {
-            throw new \InvalidArgumentException('A graph is bound to an account by its id; the shared graph is the unbound store.');
+        if (preg_match(self::OWNER_ID, $ownerId) !== 1) {
+            throw new \InvalidArgumentException('A graph is bound to an account by an id of lowercase letters, digits and "_.:-", up to 64 characters; the shared graph is the unbound store.');
         }
         $bound = clone $this;
         $bound->ownerId = $ownerId;

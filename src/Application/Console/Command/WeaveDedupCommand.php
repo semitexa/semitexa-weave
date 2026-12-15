@@ -61,7 +61,11 @@ final class WeaveDedupCommand extends BaseCommand
             return Command::SUCCESS;
         }
 
-        $nodes = $graph->graph(500)['nodes'];
+        // Only the graph being cleaned: a bound store also reads the shared one, which it may not merge.
+        $nodes = array_values(array_filter(
+            $graph->graph(500)['nodes'],
+            static fn (\Semitexa\Weave\Domain\Model\Node $node): bool => $node->getOwnerId() === $graph->ownerId(),
+        ));
 
         /** @var array<string, list<\Semitexa\Weave\Domain\Model\Node>> $clusters */
         $clusters = [];
