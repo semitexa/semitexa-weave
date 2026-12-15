@@ -121,7 +121,7 @@ final class GraphStoreTenantIsolationTest extends TestCase
         self::assertSame(0, $store->counts()['edges'], 'Globex reads no edge between Acme\'s nodes.');
         $rows = $this->orm->getAdapter()->execute("SELECT weight FROM weave_edge WHERE tenant_id = 'globex'")->rows;
         self::assertCount(1, $rows, 'Globex still holds only its own row.');
-        self::assertNotSame(70, (int) ($rows[0]['weight'] ?? 0), 'Acme did not write onto it.');
+        self::assertEquals(100, $rows[0]['weight'] ?? null, 'Globex keeps its own weight: Acme did not write onto it.');
     }
 
     #[Test]

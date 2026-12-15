@@ -44,7 +44,9 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
     /**
      * The bound owner's own nodes only, newest first, at most $limit: what a
      * clean-up of one graph works on (the shared graph's when unbound).
+     * A limit of 0 gives none; a negative one is refused.
      *
+     * @throws \InvalidArgumentException on a negative $limit
      * @return list<Node>
      */
     public function ownNodes(int $limit = 500): array;

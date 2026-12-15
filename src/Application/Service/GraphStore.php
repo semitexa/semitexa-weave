@@ -425,7 +425,7 @@ class GraphStore implements OwnedGraphStoreInterface
             static fn (Edge $edge): bool => isset($nodeMap[$edge->getFromId()], $nodeMap[$edge->getToId()]),
         ));
 
-        return ['node' => $nodeMap[$nodeId] ?? null, 'edges' => $edges, 'neighbors' => $neighbors];
+        return ['node' => $nodeMap[$nodeId], 'edges' => $edges, 'neighbors' => $neighbors];
     }
 
     public function subgraph(string $nodeId, int $depth = 1): array
@@ -600,10 +600,17 @@ class GraphStore implements OwnedGraphStoreInterface
 
     public function ownNodes(int $limit = 500): array
     {
+        if ($limit < 0) {
+            throw new \InvalidArgumentException(sprintf('ownNodes() takes a limit of 0 or more, %d given.', $limit));
+        }
+        if ($limit === 0) {
+            return []; // at most none: a zero limit is not raised to one (CodeRabbit, weave#12)
+        }
+
         /** @var list<Node> */
         return $this->rows()->ownNodes()
             ->orderBy(NodeResource::column('updated_at'), Direction::Desc)
-            ->limit(max(1, $limit))
+            ->limit($limit)
             ->fetchAllAs(Node::class, $this->mapperRegistry());
     }
 

@@ -209,6 +209,7 @@ final class GraphStoreOwnerTest extends TestCase
         sort($titles);
         self::assertSame(['Anna old', 'Anna older'], $titles);
         self::assertCount(3, $this->site()->ownNodes());
+        self::assertSame([], $anna->ownNodes(0), 'a limit of 0 gives none, it is not raised to one');
     }
 
     #[Test]
