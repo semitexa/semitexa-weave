@@ -28,6 +28,7 @@ final class EdgeMapper implements ResourceModelMapperInterface
             createdAt: $resourceModel->created_at,
             updatedAt: $resourceModel->updated_at,
             tenantId: $resourceModel->tenant_id,
+            ownerId: $resourceModel->owner_id,
         );
     }
 
@@ -47,6 +48,7 @@ final class EdgeMapper implements ResourceModelMapperInterface
             source: $domainModel->getSource(),
             created_at: $domainModel->getCreatedAt() ?? $now,
             updated_at: $domainModel->getUpdatedAt() ?? $now,
+            owner_id: $domainModel->getOwnerId(),
         );
     }
 }

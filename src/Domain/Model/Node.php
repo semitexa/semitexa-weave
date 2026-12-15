@@ -33,6 +33,8 @@ final readonly class Node
         /** Set when the node mirrors a record outside the graph; then IT is the identity, not the title. */
         private ?string $ref = null,
         private ?string $tenantId = null,
+        /** The account whose graph this is; '' is the site's shared graph (see OwnedGraphStoreInterface). */
+        private string $ownerId = '',
     ) {
     }
 
@@ -80,6 +82,12 @@ final readonly class Node
     public function getTenantId(): ?string
     {
         return $this->tenantId;
+    }
+
+    /** The account whose graph this is; '' is the site's shared graph. */
+    public function getOwnerId(): string
+    {
+        return $this->ownerId;
     }
 
     /** The dedup key this node's title normalises to. */

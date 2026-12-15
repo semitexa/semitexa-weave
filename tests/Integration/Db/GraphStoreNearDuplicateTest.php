@@ -40,12 +40,12 @@ final class GraphStoreNearDuplicateTest extends TestCase
                 properties_json TEXT NOT NULL,
                 source TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, kind, title_key)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, owner_id, kind, title_key)');
         $db->execute('CREATE INDEX idx_weave_node_kind_token ON weave_node (tenant_id, kind, token_key)');
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, ext_ref)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, owner_id, ext_ref)');
 
         $this->store = new GraphStore();
         (new \ReflectionProperty(GraphStore::class, 'orm'))->setValue($this->store, $this->orm);

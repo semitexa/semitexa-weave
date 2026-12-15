@@ -49,11 +49,11 @@ final class GraphStoreUpsertRaceTest extends TestCase
                 properties_json TEXT NOT NULL,
                 source TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, kind, title_key)');
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, ext_ref)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_kind_title ON weave_node (tenant_id, owner_id, kind, title_key)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_node_ext_ref ON weave_node (tenant_id, owner_id, ext_ref)');
         $db->execute(
             'CREATE TABLE weave_edge (
                 id TEXT PRIMARY KEY,
@@ -64,10 +64,10 @@ final class GraphStoreUpsertRaceTest extends TestCase
                 weight INTEGER NOT NULL,
                 source TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\'
             )',
         );
-        $db->execute('CREATE UNIQUE INDEX uniq_weave_edge_triple ON weave_edge (tenant_id, from_id, to_id, relation)');
+        $db->execute('CREATE UNIQUE INDEX uniq_weave_edge_triple ON weave_edge (tenant_id, owner_id, from_id, to_id, relation)');
     }
 
     #[Test]
@@ -154,12 +154,12 @@ final class RacingGraphStore extends GraphStore
         return null; // skip the token-set convergence so the insert path is reached
     }
 
-    protected function existingEdgeByTriple(string $fromId, string $toId, string $relation): ?Edge
+    protected function existingEdgeByTriple(string $fromId, string $toId, string $relation, string $ownerId): ?Edge
     {
         if (++$this->edgeReads === 1) {
             return null;
         }
 
-        return parent::existingEdgeByTriple($fromId, $toId, $relation);
+        return parent::existingEdgeByTriple($fromId, $toId, $relation, $ownerId);
     }
 }

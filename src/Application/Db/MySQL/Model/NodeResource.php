@@ -24,12 +24,17 @@ use Semitexa\Orm\Metadata\HasRelationReferences;
  * json-encodes/decodes it). `final readonly`
  * with constructor-promoted `#[Column]` per the ORM resource contract; the UUID
  * id is supplied by the store (manual PK strategy).
+ *
+ * `owner_id` gives each account its own graph beside the site's shared one
+ * (''); it joins both unique keys, so two accounts can each hold a node of one
+ * title or ref. An install that had the narrower keys moves over with a plain
+ * `orm:sync`: a unique key widened under its name is a safe change.
  */
 #[FromTable(name: 'weave_node')]
-#[Index(columns: ['tenant_id', 'kind', 'title_key'], unique: true, name: 'uniq_weave_node_kind_title')]
+#[Index(columns: ['tenant_id', 'owner_id', 'kind', 'title_key'], unique: true, name: 'uniq_weave_node_kind_title')]
 #[Index(columns: ['kind'], name: 'idx_weave_node_kind')]
 #[Index(columns: ['tenant_id', 'kind', 'token_key'], name: 'idx_weave_node_kind_token')]
-#[Index(columns: ['tenant_id', 'ext_ref'], unique: true, name: 'uniq_weave_node_ext_ref')]
+#[Index(columns: ['tenant_id', 'owner_id', 'ext_ref'], unique: true, name: 'uniq_weave_node_ext_ref')]
 #[TenantScoped(strategy: 'same_storage', column: 'tenant_id')]
 final readonly class NodeResource
 {
@@ -72,6 +77,12 @@ final readonly class NodeResource
 
         #[Column(type: MySqlType::Varchar, length: 255, nullable: true)]
         public ?string $token_key = null,
+        /**
+         * The account whose graph this row belongs to; '' is the site's shared
+         * graph, which every account reads and only an unbound store writes.
+         */
+        #[Column(type: MySqlType::Varchar, length: 64, default: '')]
+        public string $owner_id = '',
     ) {
     }
 }

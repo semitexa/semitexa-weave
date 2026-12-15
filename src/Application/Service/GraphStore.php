@@ -19,6 +19,7 @@ use Semitexa\Orm\Repository\DomainRepository;
 use Semitexa\Weave\Application\Db\MySQL\Model\EdgeResource;
 use Semitexa\Weave\Application\Db\MySQL\Model\NodeResource;
 use Semitexa\Weave\Domain\Contract\GraphStoreInterface;
+use Semitexa\Weave\Domain\Contract\OwnedGraphStoreInterface;
 use Semitexa\Weave\Domain\Enum\NodeKind;
 use Semitexa\Weave\Domain\Exception\EdgeNotStoredException;
 use Semitexa\Weave\Domain\Exception\UnknownNodeException;
@@ -37,9 +38,14 @@ use Semitexa\Weave\Domain\Model\TitleKey;
  *
  * OrmManager wiring (injection + lazy fallback + memoized repositories) comes
  * from {@see OrmBackedStore}.
+ *
+ * As injected it is the site's shared graph; {@see forOwner()} binds a copy to
+ * one account's graph, read beside the shared one and written alone (the
+ * contract is on {@see OwnedGraphStoreInterface}).
  */
 #[SatisfiesServiceContract(of: GraphStoreInterface::class)]
-class GraphStore implements GraphStoreInterface
+#[SatisfiesServiceContract(of: OwnedGraphStoreInterface::class)]
+class GraphStore implements OwnedGraphStoreInterface
 {
     use OrmBackedStore;
 
@@ -54,6 +60,26 @@ class GraphStore implements GraphStoreInterface
     #[InjectAsReadonly]
     protected TenantContextStoreInterface $tenantContextStore;
 
+    /** The account this store is bound to; '' is the site's shared graph. */
+    private string $ownerId = '';
+
+    public function forOwner(string $ownerId): static
+    {
+        $ownerId = trim($ownerId);
+        if ($ownerId === '') {
+            throw new \InvalidArgumentException('A graph is bound to an account by its id; the shared graph is the unbound store.');
+        }
+        $bound = clone $this;
+        $bound->ownerId = $ownerId;
+
+        return $bound;
+    }
+
+    public function ownerId(): string
+    {
+        return $this->ownerId;
+    }
+
     /** Test seam — production path uses property injection. */
     public function withTenantContextStore(TenantContextStoreInterface $store): self
     {
@@ -65,7 +91,7 @@ class GraphStore implements GraphStoreInterface
     public function upsertNode(NodeKind $kind, string $title, array $properties = [], string $source = ''): Node
     {
         $title = trim($title);
-        $titleKey = $this->titleKey($title);
+        $titleKey = TitleKey::exact($title);
         $now = new \DateTimeImmutable();
 
         $existing = $this->existingNodeByKey($kind, $titleKey);
@@ -90,6 +116,7 @@ class GraphStore implements GraphStoreInterface
             createdAt: $now,
             updatedAt: $now,
             tenantId: $this->currentTenantId(),
+            ownerId: $this->ownerId,
         );
 
         try {
@@ -114,10 +141,10 @@ class GraphStore implements GraphStoreInterface
         }
     }
 
-    /** Exact-match lookup by (kind, normalised title). Also the post-collision re-read. */
+    /** Exact-match lookup by (kind, normalised title) among this store's own nodes. Also the post-collision re-read. */
     protected function existingNodeByKey(NodeKind $kind, string $titleKey): ?Node
     {
-        $node = $this->nodes()->query()
+        $node = $this->rows()->ownNodes()
             ->where(NodeResource::column('kind'), Operator::Equals, $kind->value)
             ->where(NodeResource::column('title_key'), Operator::Equals, $titleKey)
             ->fetchOneAs(Node::class, $this->mapperRegistry());
@@ -126,13 +153,13 @@ class GraphStore implements GraphStoreInterface
     }
 
     /**
-     * Same content-token set via idx_weave_node_kind_token (was: scan 500 nodes, ~10 ms, blind past them), compared
+     * Same content-token set among this store's own nodes, via idx_weave_node_kind_token (was: scan 500 nodes, ~10 ms, blind past them), compared
      * in PHP (a _ci collation also returns accent variants). Pre-token_key rows (NULL) next; ref mirrors never.
      */
     protected function findNearDuplicateNode(NodeKind $kind, string $title): ?Node
     {
         $tokenKey = TitleKey::tokenSet($title);
-        $sameKind = fn () => $this->nodes()->query()->where(NodeResource::column('kind'), Operator::Equals, $kind->value)->whereNull(NodeResource::column('ext_ref'));
+        $sameKind = fn () => $this->rows()->ownNodes()->where(NodeResource::column('kind'), Operator::Equals, $kind->value)->whereNull(NodeResource::column('ext_ref'));
         /** @param list<Node> $candidates */
         $match = static fn (array $candidates): ?Node => array_values(array_filter($candidates, static fn (Node $c): bool => $c->tokenKey() === $tokenKey))[0] ?? null;
 
@@ -157,6 +184,7 @@ class GraphStore implements GraphStoreInterface
             updatedAt: $now,
             ref: $existing->getRef(),
             tenantId: $this->currentTenantId(),
+            ownerId: $existing->getOwnerId(),
         );
         $this->nodes()->update($merged);
 
@@ -175,21 +203,25 @@ class GraphStore implements GraphStoreInterface
         if ($keepId === $dropId) {
             return;
         }
-        $keep = $this->nodeById($keepId);
-        $drop = $this->nodeById($dropId);
+        // Both must be this store's own: a bound store never folds a shared or
+        // another account's node into its own, nor its own into one of those.
+        $keep = $this->rows()->ownNode($keepId);
+        $drop = $this->rows()->ownNode($dropId);
         if (!$keep instanceof Node || !$drop instanceof Node) {
             return;
         }
 
-        foreach (array_merge($this->edgesFrom($dropId), $this->edgesTo($dropId)) as $edge) {
+        // Every edge on the dropped node moves, whoever's it is (a shared node
+        // merged by the site carries edges accounts drew to it); each keeps its owner.
+        foreach ($this->rows()->allEdgesTouching([$dropId]) as $edge) {
             $newFrom = $edge->getFromId() === $dropId ? $keepId : $edge->getFromId();
             $newTo = $edge->getToId() === $dropId ? $keepId : $edge->getToId();
-            $this->removeEdge($edge->getId());
-            if ($newFrom === $newTo || !$this->nodeById($newFrom === $keepId ? $newTo : $newFrom) instanceof Node) {
+            $this->edges()->delete($edge);
+            if ($newFrom === $newTo || !$this->rows()->nodeExists($newFrom === $keepId ? $newTo : $newFrom)) {
                 continue; // a self-loop carries no information, nor does an edge whose other end is no node here
             }
-            // addEdge() dedups on (from, to, relation), so collisions collapse.
-            $this->addEdge($newFrom, $newTo, $edge->getRelation(), $edge->getWeight(), $edge->getSource());
+            // storeEdge() dedups on (owner, from, to, relation), so collisions collapse.
+            $this->storeEdge($newFrom, $newTo, $edge->getRelation(), $edge->getWeight(), $edge->getSource(), $edge->getOwnerId());
         }
 
         $now = new \DateTimeImmutable();
@@ -203,19 +235,27 @@ class GraphStore implements GraphStoreInterface
             updatedAt: $now,
             ref: $keep->getRef(),
             tenantId: $this->currentTenantId(),
+            ownerId: $keep->getOwnerId(),
         ));
         $this->nodes()->delete($drop);
     }
 
     public function addEdge(string $fromId, string $toId, string $relation, int $weight = 100, string $source = ''): Edge
     {
-        // Both ends must be this tenant's nodes. A foreign node and a missing one get one answer: no oracle.
-        UnknownNodeException::unlessKnown($this->nodesByIds([$fromId, $toId]), $fromId, $toId);
+        // Both ends must be nodes this store reads. A foreign node and a missing one get one answer: no oracle.
+        UnknownNodeException::unlessKnown($this->rows()->visibleNodesByIds([$fromId, $toId]), $fromId, $toId);
+
+        return $this->storeEdge($fromId, $toId, $relation, $weight, $source, $this->ownerId);
+    }
+
+    /** Write an edge of $ownerId's graph, or fold into the one it already has. Both ends are checked by the caller. */
+    private function storeEdge(string $fromId, string $toId, string $relation, int $weight, string $source, string $ownerId): Edge
+    {
         $relation = Relation::normalise($relation);
         $weight = max(0, min(100, $weight));
         $now = new \DateTimeImmutable();
 
-        $existing = $this->existingEdgeByTriple($fromId, $toId, $relation);
+        $existing = $this->existingEdgeByTriple($fromId, $toId, $relation, $ownerId);
         if ($existing instanceof Edge) {
             return $this->mergeIntoEdge($existing, $fromId, $toId, $relation, $weight, $source, $now);
         }
@@ -230,6 +270,7 @@ class GraphStore implements GraphStoreInterface
             createdAt: $now,
             updatedAt: $now,
             tenantId: $this->currentTenantId(),
+            ownerId: $ownerId,
         );
 
         try {
@@ -242,7 +283,7 @@ class GraphStore implements GraphStoreInterface
             // uniq_weave_edge_triple rejected ours. Converge onto the winner
             // and fold in our weight (max). A duplicate this tenant cannot see
             // (index not yet synced to carry tenant_id) keeps the driver's text for the log.
-            $winner = $this->existingEdgeByTriple($fromId, $toId, $relation);
+            $winner = $this->existingEdgeByTriple($fromId, $toId, $relation, $ownerId);
             if ($winner instanceof Edge) {
                 return $this->mergeIntoEdge($winner, $fromId, $toId, $relation, $weight, $source, $now);
             }
@@ -251,10 +292,11 @@ class GraphStore implements GraphStoreInterface
         }
     }
 
-    /** Exact-match lookup by (from_id, to_id, relation). Also the post-collision re-read. */
-    protected function existingEdgeByTriple(string $fromId, string $toId, string $relation): ?Edge
+    /** Exact-match lookup by (owner, from_id, to_id, relation). Also the post-collision re-read. */
+    protected function existingEdgeByTriple(string $fromId, string $toId, string $relation, string $ownerId): ?Edge
     {
         $edge = $this->edges()->query()
+            ->where(EdgeResource::column('owner_id'), Operator::Equals, $ownerId)
             ->where(EdgeResource::column('from_id'), Operator::Equals, $fromId)
             ->where(EdgeResource::column('to_id'), Operator::Equals, $toId)
             ->where(EdgeResource::column('relation'), Operator::Equals, $relation)
@@ -276,6 +318,7 @@ class GraphStore implements GraphStoreInterface
             createdAt: $existing->getCreatedAt(),
             updatedAt: $now,
             tenantId: $this->currentTenantId(),
+            ownerId: $existing->getOwnerId(),
         );
         $this->edges()->update($merged);
 
@@ -284,7 +327,8 @@ class GraphStore implements GraphStoreInterface
 
     public function updateNode(string $id, ?string $title = null, array $properties = []): ?Node
     {
-        $existing = $this->nodeById($id);
+        // Only this store's own node: a shared one is read-only here, and answers as a missing one does.
+        $existing = $this->rows()->ownNode($id);
         if (!$existing instanceof Node) {
             return null;
         }
@@ -300,6 +344,7 @@ class GraphStore implements GraphStoreInterface
             updatedAt: new \DateTimeImmutable(),
             ref: $existing->getRef(),
             tenantId: $this->currentTenantId(),
+            ownerId: $existing->getOwnerId(),
         );
         $this->nodes()->update($updated);
 
@@ -308,22 +353,12 @@ class GraphStore implements GraphStoreInterface
 
     public function node(string $id): ?Node
     {
-        return $this->nodeById($id);
-    }
-
-    /** One node by id, through the tenant-scoped repository. */
-    private function nodeById(string $id): ?Node
-    {
-        $node = $this->nodes()->query()
-            ->where(NodeResource::column('id'), Operator::Equals, $id)
-            ->fetchOneAs(Node::class, $this->mapperRegistry());
-
-        return $node instanceof Node ? $node : null;
+        return $this->rows()->visibleNode($id);
     }
 
     public function nodesByKind(NodeKind $kind, int $limit = 0): array
     {
-        $query = $this->nodes()->query()
+        $query = $this->rows()->visibleNodes()
             ->where(NodeResource::column('kind'), Operator::Equals, $kind->value)
             ->orderBy(NodeResource::column('updated_at'), Direction::Desc);
         if ($limit > 0) {
@@ -343,7 +378,7 @@ class GraphStore implements GraphStoreInterface
             return [];
         }
         /** @var list<Node> $hits */
-        $hits = $this->nodes()->query()
+        $hits = $this->rows()->visibleNodes()
             ->whereLike(NodeResource::column('title'), '%' . $term . '%')
             ->orderBy(NodeResource::column('updated_at'), Direction::Desc)
             ->limit($limit)
@@ -356,7 +391,7 @@ class GraphStore implements GraphStoreInterface
     {
         // 2 edge queries + 1 node query, regardless of degree — was O(neighbours)
         // (one node() SELECT per neighbour plus one for the centre).
-        $edges = $this->edgesTouching([$nodeId]);
+        $edges = $this->rows()->visibleEdgesTouching([$nodeId]);
 
         $neighborIds = [];
         foreach ($edges as $edge) {
@@ -365,7 +400,10 @@ class GraphStore implements GraphStoreInterface
         }
         $neighborIds = array_keys($neighborIds);
 
-        $nodeMap = $this->nodesByIds(array_merge([$nodeId], $neighborIds));
+        $nodeMap = $this->rows()->visibleNodesByIds(array_merge([$nodeId], $neighborIds));
+        if (!isset($nodeMap[$nodeId])) {
+            return ['node' => null, 'edges' => [], 'neighbors' => []]; // not a node this store reads
+        }
 
         $neighbors = [];
         foreach ($neighborIds as $id) {
@@ -373,6 +411,11 @@ class GraphStore implements GraphStoreInterface
                 $neighbors[] = $nodeMap[$id];
             }
         }
+        // An edge only with both ends readable here: a node another account took keeps its id out of sight.
+        $edges = array_values(array_filter(
+            $edges,
+            static fn (Edge $edge): bool => isset($nodeMap[$edge->getFromId()], $nodeMap[$edge->getToId()]),
+        ));
 
         return ['node' => $nodeMap[$nodeId] ?? null, 'edges' => $edges, 'neighbors' => $neighbors];
     }
@@ -380,7 +423,7 @@ class GraphStore implements GraphStoreInterface
     public function subgraph(string $nodeId, int $depth = 1): array
     {
         $depth = max(1, min(3, $depth));
-        $centerMap = $this->nodesByIds([$nodeId]);
+        $centerMap = $this->rows()->visibleNodesByIds([$nodeId]);
         if (!isset($centerMap[$nodeId])) {
             return ['nodes' => [], 'edges' => []];
         }
@@ -394,7 +437,7 @@ class GraphStore implements GraphStoreInterface
         // not O(N). A hub node no longer explodes the query count.
         for ($hop = 0; $hop < $depth && $frontier !== []; $hop++) {
             $candidateIds = [];
-            foreach ($this->edgesTouching($frontier) as $edge) {
+            foreach ($this->rows()->visibleEdgesTouching($frontier) as $edge) {
                 foreach ([$edge->getFromId(), $edge->getToId()] as $end) {
                     if (!isset($nodes[$end])) {
                         $candidateIds[$end] = true;
@@ -402,7 +445,7 @@ class GraphStore implements GraphStoreInterface
                 }
             }
             $candidateIds = array_keys($candidateIds);
-            $newNodes = $this->nodesByIds($candidateIds);
+            $newNodes = $this->rows()->visibleNodesByIds($candidateIds);
 
             $next = [];
             foreach ($candidateIds as $id) {
@@ -419,7 +462,7 @@ class GraphStore implements GraphStoreInterface
         // cross-link sweep (edges between two included nodes reached via other
         // paths); dangling edges to non-existent nodes are naturally excluded.
         $edges = [];
-        foreach ($this->edgesTouching(array_keys($nodes)) as $edge) {
+        foreach ($this->rows()->visibleEdgesTouching(array_keys($nodes)) as $edge) {
             if (isset($nodes[$edge->getFromId()]) && isset($nodes[$edge->getToId()])) {
                 $edges[$edge->getId()] = $edge;
             }
@@ -435,7 +478,7 @@ class GraphStore implements GraphStoreInterface
     public function graph(int $limit = 500, ?array $kinds = null): array
     {
         $limit = max(1, $limit);
-        $nodeQuery = $this->nodes()->query();
+        $nodeQuery = $this->rows()->visibleNodes();
 
         if ($kinds !== null) {
             $nodeQuery->whereIn(
@@ -450,11 +493,11 @@ class GraphStore implements GraphStoreInterface
             ->limit($limit)
             ->fetchAllAs(Node::class, $this->mapperRegistry());
         /** @var list<Edge> $edges */
-        $edges = $this->edges()->query()
+        $edges = $this->rows()->visibleEdges()
             ->limit($limit * 8)
             ->fetchAllAs(Edge::class, $this->mapperRegistry());
 
-        return ['nodes' => $nodes, 'edges' => $edges];
+        return ['nodes' => $nodes, 'edges' => $this->rows()->withReadableEnds($edges, $nodes)];
     }
 
     /**
@@ -481,7 +524,7 @@ class GraphStore implements GraphStoreInterface
 
         $title = trim($title);
         $now = new \DateTimeImmutable();
-        $existing = $this->rowByRef($ref);
+        $existing = $this->rows()->nodeByRefOf($ref, $this->ownerId);
 
         if ($existing instanceof Node) {
             $updated = new Node(
@@ -494,6 +537,7 @@ class GraphStore implements GraphStoreInterface
                 updatedAt: $now,
                 ref: $ref,
                 tenantId: $this->currentTenantId(),
+                ownerId: $existing->getOwnerId(),
             );
             $this->nodes()->update($updated);
 
@@ -510,47 +554,37 @@ class GraphStore implements GraphStoreInterface
             updatedAt: $now,
             ref: $ref,
             tenantId: $this->currentTenantId(),
+            ownerId: $this->ownerId,
         );
         $this->nodes()->insert($node);
 
         return $node;
     }
 
-    /** The node mirroring this record, or null. */
+    /** The node mirroring this record, or null: this store's own first, then the shared graph's. */
     public function nodeByRef(string $ref): ?Node
     {
-        return $this->rowByRef(trim($ref));
-    }
+        $ref = trim($ref);
 
-    private function rowByRef(string $ref): ?Node
-    {
-        if ($ref === '') {
-            return null;
-        }
-
-        $node = $this->nodes()->query()
-            ->where(NodeResource::column('ext_ref'), Operator::Equals, $ref)
-            ->fetchOneAs(Node::class, $this->mapperRegistry());
-
-        return $node instanceof Node ? $node : null;
+        return $this->rows()->nodeByRefOf($ref, $this->ownerId) ?? ($this->ownerId !== '' ? $this->rows()->nodeByRefOf($ref, '') : null);
     }
 
     public function removeNode(string $id): void
     {
-        foreach (array_merge($this->edgesFrom($id), $this->edgesTo($id)) as $edge) {
-            $this->removeEdge($edge->getId());
+        $node = $this->rows()->ownNode($id);
+        if (!$node instanceof Node) {
+            return; // a shared or missing node is not this store's to remove
         }
-        $node = $this->nodeById($id);
-        if ($node instanceof Node) {
-            $this->nodes()->delete($node);
+        // The node is gone for everyone, so is every edge on it, whoever drew it.
+        foreach ($this->rows()->allEdgesTouching([$id]) as $edge) {
+            $this->edges()->delete($edge);
         }
+        $this->nodes()->delete($node);
     }
 
     public function removeEdge(string $id): void
     {
-        $edge = $this->edges()->query()
-            ->where(EdgeResource::column('id'), Operator::Equals, $id)
-            ->fetchOneAs(Edge::class, $this->mapperRegistry());
+        $edge = $this->rows()->ownEdge($id);
         if ($edge instanceof Edge) {
             $this->edges()->delete($edge);
         }
@@ -559,94 +593,15 @@ class GraphStore implements GraphStoreInterface
     public function counts(): array
     {
         return [
-            'nodes' => $this->nodes()->query()->count(),
-            'edges' => $this->edges()->query()->count(),
+            'nodes' => $this->rows()->visibleNodes()->count(),
+            'edges' => $this->rows()->visibleEdges()->count(),
         ];
     }
 
-    /**
-     * Batched node hydration for a set of ids — one `WHERE id IN(...)` instead
-     * of one SELECT per id. Existing nodes only; keyed by id.
-     *
-     * @param list<string> $ids
-     * @return array<string, Node>
-     */
-    private function nodesByIds(array $ids): array
+    /** This store's owner-aware row access, over the tenant's repositories. */
+    private function rows(): GraphRows
     {
-        $ids = array_values(array_unique($ids));
-        if ($ids === []) {
-            return [];
-        }
-        /** @var list<Node> $nodes */
-        $nodes = $this->nodes()->query()
-            ->whereIn(NodeResource::column('id'), $ids)
-            ->fetchAllAs(Node::class, $this->mapperRegistry());
-
-        $map = [];
-        foreach ($nodes as $node) {
-            $map[$node->getId()] = $node;
-        }
-
-        return $map;
-    }
-
-    /**
-     * Every edge with an endpoint in $ids, deduped by edge id — two batched
-     * `WHERE from_id IN(...)` / `WHERE to_id IN(...)` queries (the query builder
-     * has no OR-group, so a union of two INs replaces it) instead of a pair of
-     * SELECTs per node.
-     *
-     * @param list<string> $ids
-     * @return list<Edge>
-     */
-    private function edgesTouching(array $ids): array
-    {
-        $ids = array_values(array_unique($ids));
-        if ($ids === []) {
-            return [];
-        }
-        /** @var list<Edge> $from */
-        $from = $this->edges()->query()
-            ->whereIn(EdgeResource::column('from_id'), $ids)
-            ->fetchAllAs(Edge::class, $this->mapperRegistry());
-        /** @var list<Edge> $to */
-        $to = $this->edges()->query()
-            ->whereIn(EdgeResource::column('to_id'), $ids)
-            ->fetchAllAs(Edge::class, $this->mapperRegistry());
-
-        $byId = [];
-        foreach (array_merge($from, $to) as $edge) {
-            $byId[$edge->getId()] = $edge;
-        }
-
-        return array_values($byId);
-    }
-
-    /** @return list<Edge> */
-    private function edgesFrom(string $nodeId): array
-    {
-        /** @var list<Edge> $edges */
-        $edges = $this->edges()->query()
-            ->where(EdgeResource::column('from_id'), Operator::Equals, $nodeId)
-            ->fetchAllAs(Edge::class, $this->mapperRegistry());
-
-        return $edges;
-    }
-
-    /** @return list<Edge> */
-    private function edgesTo(string $nodeId): array
-    {
-        /** @var list<Edge> $edges */
-        $edges = $this->edges()->query()
-            ->where(EdgeResource::column('to_id'), Operator::Equals, $nodeId)
-            ->fetchAllAs(Edge::class, $this->mapperRegistry());
-
-        return $edges;
-    }
-
-    private function titleKey(string $title): string
-    {
-        return TitleKey::exact($title);
+        return new GraphRows($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId);
     }
 
     private function nodes(): DomainRepository
