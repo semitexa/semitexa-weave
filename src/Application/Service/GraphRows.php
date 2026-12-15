@@ -28,7 +28,33 @@ final class GraphRows
         private readonly DomainRepository $edges,
         private readonly MapperRegistry $mappers,
         private readonly string $ownerId,
+        private readonly string $tenantId,
     ) {
+    }
+
+    /**
+     * Edges this store reads whose ends it reads too, counted in the
+     * database: an edge of the shared graph may point at a person's node,
+     * and to anyone else it is not there (CodeRabbit, weave#12).
+     */
+    public function readableEdgeCount(): int
+    {
+        $query = $this->visibleEdges();
+        if ($this->ownerId === '') {
+            $query->whereRaw(
+                'from_id IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id = ?)'
+                . ' AND to_id IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id = ?)',
+                [$this->tenantId, '', $this->tenantId, ''],
+            );
+        } else {
+            $query->whereRaw(
+                'from_id IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id IN (?, ?))'
+                . ' AND to_id IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id IN (?, ?))',
+                [$this->tenantId, $this->ownerId, '', $this->tenantId, $this->ownerId, ''],
+            );
+        }
+
+        return $query->count();
     }
 
     public function visibleNodes(): ResourceModelQuery

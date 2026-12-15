@@ -116,8 +116,12 @@ final class GraphStoreTenantIsolationTest extends TestCase
         self::assertSame(70, $edge->getWeight(), 'Acme wrote its own edge, it did not converge onto the Globex row.');
         self::assertSame(1, $store->counts()['edges'], 'Acme holds its own edge.');
 
+        // verify:accept-test-change the planted Globex row joins Acme's nodes, so Globex cannot read it and counts() now counts what is read (CodeRabbit, weave#12); the row itself is checked in the table
         $this->ctx->switchTo('globex');
-        self::assertSame(1, $store->counts()['edges'], 'Globex still holds only its own row.');
+        self::assertSame(0, $store->counts()['edges'], 'Globex reads no edge between Acme\'s nodes.');
+        $rows = $this->orm->getAdapter()->execute("SELECT weight FROM weave_edge WHERE tenant_id = 'globex'")->rows;
+        self::assertCount(1, $rows, 'Globex still holds only its own row.');
+        self::assertNotSame(70, (int) ($rows[0]['weight'] ?? 0), 'Acme did not write onto it.');
     }
 
     #[Test]

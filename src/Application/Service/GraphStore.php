@@ -598,18 +598,27 @@ class GraphStore implements OwnedGraphStoreInterface
         }
     }
 
+    public function ownNodes(int $limit = 500): array
+    {
+        /** @var list<Node> */
+        return $this->rows()->ownNodes()
+            ->orderBy(NodeResource::column('updated_at'), Direction::Desc)
+            ->limit(max(1, $limit))
+            ->fetchAllAs(Node::class, $this->mapperRegistry());
+    }
+
     public function counts(): array
     {
         return [
             'nodes' => $this->rows()->visibleNodes()->count(),
-            'edges' => $this->rows()->visibleEdges()->count(),
+            'edges' => $this->rows()->readableEdgeCount(),
         ];
     }
 
     /** This store's owner-aware row access, over the tenant's repositories. */
     private function rows(): GraphRows
     {
-        return new GraphRows($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId);
+        return new GraphRows($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId, $this->currentTenantId());
     }
 
     private function nodes(): DomainRepository

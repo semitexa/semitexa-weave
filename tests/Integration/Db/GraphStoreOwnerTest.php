@@ -8,7 +8,10 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
+use Semitexa\Weave\Application\Console\Command\WeaveDedupCommand;
 use Semitexa\Weave\Application\Service\GraphStore;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
 use Semitexa\Weave\Domain\Enum\NodeKind;
 use Semitexa\Weave\Domain\Exception\UnknownNodeException;
 use Semitexa\Weave\Domain\Model\Edge;
@@ -184,6 +187,50 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame([], $bohdan->neighborhood($page->getId())['edges']);
         self::assertSame([], $bohdan->graph()['edges']);
         self::assertCount(1, $this->site()->forOwner('anna')->graph()['edges']);
+        // Counted the way it is read (CodeRabbit, weave#12).
+        self::assertSame(0, $bohdan->counts()['edges']);
+        self::assertSame(0, $this->site()->counts()['edges']);
+        self::assertSame(1, $this->site()->forOwner('anna')->counts()['edges']);
+    }
+
+    /** CodeRabbit, weave#12: the shared graph's newer rows used up the limit before the owner filter ran. */
+    #[Test]
+    public function own_nodes_are_the_owner_s_only_limited_after_the_filter(): void
+    {
+        $anna = $this->site()->forOwner('anna');
+        $anna->upsertNode(NodeKind::Topic, 'Anna old');
+        $anna->upsertNode(NodeKind::Topic, 'Anna older');
+        $this->orm->getAdapter()->execute("UPDATE weave_node SET updated_at = '2000-01-01 00:00:00'");
+        for ($i = 1; $i <= 3; $i++) {
+            $this->site()->upsertNode(NodeKind::Topic, 'Shared ' . $i);
+        }
+
+        $titles = array_map(static fn (Node $n): string => $n->getTitle(), $anna->ownNodes(2));
+        sort($titles);
+        self::assertSame(['Anna old', 'Anna older'], $titles);
+        self::assertCount(3, $this->site()->ownNodes());
+    }
+
+    #[Test]
+    public function dedup_refuses_an_empty_owner_and_a_merge_outside_the_graph(): void
+    {
+        $one = $this->site()->upsertNode(NodeKind::Topic, 'Docs');
+        $two = $this->site()->upsertNode(NodeKind::Project, 'Docs');
+        $command = new WeaveDedupCommand();
+        (new \ReflectionProperty(WeaveDedupCommand::class, 'graph'))->setValue($command, $this->site());
+
+        foreach (['', '   ', 'Anna'] as $owner) {
+            $tester = new CommandTester($command);
+            self::assertSame(Command::INVALID, $tester->execute(['--owner' => $owner, '--apply' => true]), var_export($owner, true));
+        }
+        $tester = new CommandTester($command);
+        self::assertSame(Command::FAILURE, $tester->execute(['--owner' => 'anna', '--merge' => $one->getId() . ':' . $two->getId()]));
+        self::assertStringContainsString('is not a node of this graph (--owner=anna)', $tester->getDisplay());
+
+        self::assertNotNull($this->site()->node($two->getId()), 'nothing was merged');
+        $tester = new CommandTester($command);
+        self::assertSame(Command::SUCCESS, $tester->execute(['--merge' => $one->getId() . ':' . $two->getId()]));
+        self::assertNull($this->site()->node($two->getId()));
     }
 
     #[Test]

@@ -41,9 +41,18 @@ final class WeaveDedupCommand extends BaseCommand
     {
         $apply = (bool) $input->getOption('apply');
         // Each account's graph is its own: a merge never crosses from one to another.
-        $ownerOption = $input->getOption('owner');
-        $owner = is_string($ownerOption) ? trim($ownerOption) : '';
-        $graph = $owner !== '' ? $this->graph->forOwner($owner) : $this->graph;
+        // Only an absent --owner means the shared graph; an empty or bad one is a mistake, never it.
+        $owner = $input->getOption('owner');
+        $graph = $this->graph;
+        if ($owner !== null) {
+            try {
+                $graph = $this->graph->forOwner(is_string($owner) ? $owner : '');
+            } catch (\InvalidArgumentException $e) {
+                $output->writeln('<error>--owner: ' . $e->getMessage() . '</error>');
+
+                return Command::INVALID;
+            }
+        }
 
         // Explicit targeted merge — the escape hatch for cross-kind duplicates
         // the automatic sweep deliberately refuses to touch.
@@ -55,17 +64,22 @@ final class WeaveDedupCommand extends BaseCommand
 
                 return Command::FAILURE;
             }
+            foreach ([$keepId, $dropId] as $id) {
+                if ($graph->node($id)?->getOwnerId() !== $graph->ownerId()) {
+                    $output->writeln('<error>' . $id . ' is not a node of this graph' . ($graph->ownerId() !== '' ? ' (--owner=' . $graph->ownerId() . ')' : '') . '.</error>');
+
+                    return Command::FAILURE;
+                }
+            }
             $graph->mergeNodes($keepId, $dropId);
             $output->writeln('Merged ' . $dropId . ' into ' . $keepId . '.');
 
             return Command::SUCCESS;
         }
 
-        // Only the graph being cleaned: a bound store also reads the shared one, which it may not merge.
-        $nodes = array_values(array_filter(
-            $graph->graph(500)['nodes'],
-            static fn (\Semitexa\Weave\Domain\Model\Node $node): bool => $node->getOwnerId() === $graph->ownerId(),
-        ));
+        // Only the graph being cleaned, limited after the owner filter: a bound
+        // store also reads the shared one, which it may not merge.
+        $nodes = $graph->ownNodes(500);
 
         /** @var array<string, list<\Semitexa\Weave\Domain\Model\Node>> $clusters */
         $clusters = [];

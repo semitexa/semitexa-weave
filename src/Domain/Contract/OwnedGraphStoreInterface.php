@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Weave\Domain\Contract;
 
+use Semitexa\Weave\Domain\Model\Node;
+
 /**
  * A graph store that keeps each account's graph apart within a tenant.
  *
@@ -38,4 +40,12 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
 
     /** The account this store is bound to; '' when it is the shared graph. */
     public function ownerId(): string;
+
+    /**
+     * The bound owner's own nodes only, newest first, at most $limit: what a
+     * clean-up of one graph works on (the shared graph's when unbound).
+     *
+     * @return list<Node>
+     */
+    public function ownNodes(int $limit = 500): array;
 }
