@@ -1,6 +1,6 @@
 {
     "name": "semitexa/weave",
-    "description": "Semitexa Weave — the knowledge/relationship graph data layer (typed nodes + edges)",
+    "description": "Semitexa Weave \u2014 the knowledge/relationship graph data layer (typed nodes + edges)",
     "type": "semitexa-module",
     "license": "MIT",
     "authors": [
@@ -12,7 +12,7 @@
     "require": {
         "php": "^8.4",
         "semitexa/core": "*",
-        "semitexa/orm": "*",
+        "semitexa/orm": ">=2026.12.16.0831 || dev-master",
         "semitexa/update": "*"
     },
     "autoload": {
@@ -27,7 +27,7 @@
         },
         "semitexa": {
             "floors": {
-                "semitexa/orm": "next"
+                "semitexa/orm": "2026.12.16.0831"
             }
         }
     },
