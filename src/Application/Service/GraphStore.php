@@ -598,6 +598,20 @@ class GraphStore implements OwnedGraphStoreInterface
         }
     }
 
+    public function claimShared(array $sources): int
+    {
+        if ($this->ownerId === '') {
+            throw new \LogicException('claimShared() moves shared rows into an account\'s graph: bind the store with forOwner() first.');
+        }
+        $sources = array_values(array_unique(array_filter($sources, static fn (string $s): bool => $s !== '')));
+        if ($sources === []) {
+            return 0;
+        }
+        $claim = new SharedGraphClaim($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId);
+
+        return (int) $this->orm()->getTransactionManager()->run(static fn (): int => $claim->run($sources));
+    }
+
     public function ownNodes(int $limit = 500): array
     {
         if ($limit < 0) {

@@ -124,6 +124,22 @@ final class GraphStoreTenantIsolationTest extends TestCase
         self::assertEquals(100, $rows[0]['weight'] ?? null, 'Globex keeps its own weight: Acme did not write onto it.');
     }
 
+    /** A claim takes the ambient tenant's shared rows only (tk-os-console-private-per-user). */
+    #[Test]
+    public function a_claim_moves_no_other_tenants_rows(): void
+    {
+        $store = $this->store();
+        $this->ctx->switchTo('globex');
+        $theirs = $store->upsertNode(NodeKind::Topic, 'Their note', [], 'os:assistant');
+        $this->ctx->switchTo('acme');
+        $store->upsertNode(NodeKind::Topic, 'Our note', [], 'os:assistant');
+
+        self::assertSame(1, $store->forOwner('anna')->claimShared(['os:assistant']));
+
+        $this->ctx->switchTo('globex');
+        self::assertSame('', $store->node($theirs->getId())?->getOwnerId(), 'Globex\'s note is still its shared one');
+    }
+
     #[Test]
     public function an_edge_to_or_from_another_tenants_node_is_refused_like_an_unknown_node(): void
     {
