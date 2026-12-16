@@ -50,4 +50,23 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
      * @return list<Node>
      */
     public function ownNodes(int $limit = 500): array;
+
+    /**
+     * Moves the shared rows these sources wrote before graphs were per
+     * account into the bound account's graph: nodes with one of the sources
+     * and no ref (a ref mirrors a site record and stays shared), and shared
+     * edges that carry one of the sources or touch a node moved. A shared
+     * node whose key the account already holds is folded into the account's
+     * node (its edges re-pointed, the shared row removed) and a shared edge
+     * the account already holds is removed, so nothing personal stays shared
+     * and a second call moves nothing. One transaction, the shared rows read
+     * under a lock, the ambient tenant only.
+     *
+     * @param list<string> $sources
+     * @throws \LogicException on the unbound store
+     * @throws \InvalidArgumentException on an empty source: '' is what a write
+     *         without a source carries, so it names nobody's personal rows
+     * @return int rows moved or folded away, nodes and edges together
+     */
+    public function claimShared(array $sources): int;
 }

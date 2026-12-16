@@ -579,15 +579,18 @@ class GraphStore implements OwnedGraphStoreInterface
 
     public function removeNode(string $id): void
     {
-        $node = $this->rows()->ownNode($id);
-        if (!$node instanceof Node) {
-            return; // a shared or missing node is not this store's to remove
-        }
-        // The node is gone for everyone, so is every edge on it, whoever drew it.
-        foreach ($this->rows()->allEdgesTouching([$id]) as $edge) {
-            $this->edges()->delete($edge);
-        }
-        $this->nodes()->delete($node);
+        // The node locked before its edges are read: a claim folding edges onto it finishes first (CodeRabbit, weave#13).
+        $this->orm()->getTransactionManager()->run(function () use ($id): void {
+            $node = $this->rows()->ownNodes()->where(NodeResource::column('id'), Operator::Equals, $id)->forUpdate()->fetchOneAs(Node::class, $this->mapperRegistry());
+            if (!$node instanceof Node) {
+                return; // a shared or missing node is not this store's to remove
+            }
+            // The node is gone for everyone, so is every edge on it, whoever drew it.
+            foreach ($this->rows()->allEdgesTouching([$id]) as $edge) {
+                $this->edges()->delete($edge);
+            }
+            $this->nodes()->delete($node);
+        });
     }
 
     public function removeEdge(string $id): void
@@ -596,6 +599,23 @@ class GraphStore implements OwnedGraphStoreInterface
         if ($edge instanceof Edge) {
             $this->edges()->delete($edge);
         }
+    }
+
+    public function claimShared(array $sources): int
+    {
+        if ($this->ownerId === '') {
+            throw new \LogicException('claimShared() moves shared rows into an account\'s graph: bind the store with forOwner() first.');
+        }
+        if (in_array('', $sources, true)) { // what a write without a source carries, site mirrors among them
+            throw new \InvalidArgumentException('claimShared() takes the sources that wrote personal rows; an empty source names nobody\'s rows and is refused.');
+        }
+        $sources = array_values(array_unique($sources));
+        if ($sources === []) {
+            return 0;
+        }
+        $claim = new SharedGraphClaim($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId);
+
+        return (int) $this->orm()->getTransactionManager()->run(static fn (): int => $claim->run($sources));
     }
 
     public function ownNodes(int $limit = 500): array

@@ -95,7 +95,7 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame(['nodes' => 2, 'edges' => 0], $bohdan->counts());
         self::assertSame(['nodes' => 1, 'edges' => 0], $this->site()->counts(), 'the site sees only the shared graph');
         self::assertEqualsCanonicalizing(['Anna private plan', 'Home'], self::titles($anna->graph()['nodes']));
-        self::assertEqualsCanonicalizing(['Bohdan private plan', 'Home'], self::titles($bohdan->graph()['nodes']));
+        self::assertEqualsCanonicalizing(['Bohdan private plan', 'Home'], self::sortedTitles($bohdan->graph()['nodes']));
 
         // Anna's edge to the shared page is hers: Bohdan's view of the page has no edge.
         self::assertSame([], $bohdan->neighborhood($shared->getId())['edges']);
@@ -256,6 +256,100 @@ final class GraphStoreOwnerTest extends TestCase
      * collide that way names a graph; SQLite compares bytes, so the guard is
      * what this pins.
      */
+    /**
+     * What the OS wrote before graphs were per account is handed to one
+     * account: the personal rows by source, never a site mirror (a ref) or
+     * another source; edges with them; nothing twice
+     * (tk-os-console-private-per-user).
+     */
+    #[Test]
+    public function an_account_claims_the_shared_rows_of_its_sources_and_nothing_else(): void
+    {
+        $self = $this->site()->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $fact = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', [], 'os:assistant');
+        $page = $this->site()->upsertNodeByRef(NodeKind::Topic, 'cms:page:1', 'Pricing', [], 'os:assistant');
+        $map = $this->site()->upsertNode(NodeKind::Topic, 'Home', [], 'cms:map');
+        $this->site()->addEdge($self->getId(), $fact->getId(), 'knows', 100, 'os:assistant');
+        $this->site()->addEdge($self->getId(), $map->getId(), 'works_on', 100, 'cms:map');
+        $this->site()->addEdge($page->getId(), $map->getId(), 'links', 100, 'cms:map');
+        $this->site()->addEdge($map->getId(), $page->getId(), 'mentions', 100, 'os:weaver');
+
+        $anna = $this->site()->forOwner('anna');
+        self::assertSame(5, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'two nodes, three edges');
+
+        self::assertSame(['Tax report', 'You'], self::sortedTitles($anna->ownNodes()));
+        self::assertSame(['Home', 'Pricing'], self::sortedTitles($this->site()->ownNodes()), 'a ref mirror and another source stay shared');
+        $bohdan = $this->site()->forOwner('bohdan');
+        self::assertNull($bohdan->node($fact->getId()));
+        self::assertSame(['Home', 'Pricing'], self::titles($bohdan->graph()['nodes']));
+        self::assertSame(['links'], array_map(static fn (Edge $e): string => $e->getRelation(), $bohdan->graph()['edges']));
+        self::assertCount(4, $anna->graph()['edges']);
+
+        self::assertSame(0, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'a second claim moves nothing');
+        self::assertSame(0, $bohdan->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'nor does another account\'s');
+    }
+
+    /**
+     * A shared node the account has since learned again is folded into the
+     * account's own: left shared it would stay readable by everyone (Fable,
+     * weave#13). Its edges move onto the account's node, an edge between two
+     * folded nodes too, and one the account already holds is dropped.
+     */
+    #[Test]
+    public function a_shared_row_the_account_already_holds_is_folded_into_its_own(): void
+    {
+        $anna = $this->site()->forOwner('anna');
+        $own = $anna->upsertNode(NodeKind::Topic, 'Tax report', ['mine' => true], 'os:assistant');
+        $ownYou = $anna->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $anna->addEdge($ownYou->getId(), $own->getId(), 'knows', 100, 'os:assistant');
+        $shared = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', ['old' => true], 'os:assistant');
+        $sharedYou = $this->site()->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $page = $this->site()->upsertNodeByRef(NodeKind::Topic, 'cms:page:1', 'Pricing', [], 'cms:map');
+        $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'knows', 100, 'os:assistant');
+        $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'asked_about', 100, 'os:weaver');
+        $this->site()->addEdge($shared->getId(), $page->getId(), 'mentions', 100, 'os:weaver');
+        // Her own link to the shared copy follows it onto her node (CodeRabbit, weave#13).
+        $note = $anna->upsertNode(NodeKind::Note, 'Call the accountant', [], 'os:assistant');
+        $anna->addEdge($note->getId(), $shared->getId(), 'about', 100, 'os:assistant');
+
+        self::assertSame(6, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'two nodes folded, three shared edges, her own link');
+
+        self::assertNull($this->site()->node($shared->getId()));
+        self::assertNull($this->site()->node($sharedYou->getId()));
+        self::assertSame(['Pricing'], self::sortedTitles($this->site()->forOwner('bohdan')->graph()['nodes']));
+        self::assertSame(['mine' => true], $anna->node($own->getId())?->getProperties());
+        $edges = array_map(
+            static fn (Edge $e): string => $e->getFromId() . ' ' . $e->getRelation() . ' ' . $e->getToId(),
+            $anna->graph()['edges'],
+        );
+        sort($edges);
+        $expected = [
+            $ownYou->getId() . ' asked_about ' . $own->getId(),
+            $ownYou->getId() . ' knows ' . $own->getId(),
+            $own->getId() . ' mentions ' . $page->getId(),
+            $note->getId() . ' about ' . $own->getId(),
+        ];
+        sort($expected);
+        self::assertSame($expected, $edges, 'onto her nodes, the edge she held once');
+        self::assertSame(0, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']));
+    }
+
+    #[Test]
+    public function a_claim_needs_a_bound_store_and_named_sources(): void
+    {
+        $this->site()->upsertNode(NodeKind::Topic, 'Tax report', [], 'os:assistant');
+        self::assertSame(0, $this->site()->forOwner('anna')->claimShared([]));
+        try {
+            $this->site()->forOwner('anna')->claimShared(['os:assistant', '']);
+            self::fail('an empty source names nobody\'s rows: refused, not claimed');
+        } catch (\InvalidArgumentException) {
+        }
+        self::assertSame('', $this->site()->ownNodes()[0]->getOwnerId(), 'nothing moved by the refused call');
+
+        $this->expectException(\LogicException::class);
+        $this->site()->claimShared(['os:assistant']);
+    }
+
     #[Test]
     public function only_an_id_that_cannot_collide_under_the_collation_names_a_graph(): void
     {
@@ -278,5 +372,17 @@ final class GraphStoreOwnerTest extends TestCase
     private static function titles(array $nodes): array
     {
         return array_map(static fn (Node $n): string => $n->getTitle(), $nodes);
+    }
+
+    /**
+     * @param list<Node> $nodes
+     * @return list<string>
+     */
+    private static function sortedTitles(array $nodes): array
+    {
+        $titles = self::titles($nodes);
+        sort($titles);
+
+        return $titles;
     }
 }
