@@ -82,6 +82,7 @@ final class SharedGraphClaim
                 ->where(NodeResource::column('owner_id'), Operator::Equals, $this->ownerId)
                 ->where(NodeResource::column('kind'), Operator::Equals, $node->getKind()->value)
                 ->where(NodeResource::column('title_key'), Operator::Equals, $node->titleKey())
+                ->forUpdate() // the fold target cannot be removed under the claim (CodeRabbit, weave#13)
                 ->fetchOneAs(Node::class, $this->mappers);
             if ($held instanceof Node) {
                 $folded[$node->getId()] = $held->getId();
@@ -107,8 +108,8 @@ final class SharedGraphClaim
 
     /**
      * The shared edges that carry a source or touch a node moved or folded,
-     * into the account's graph, an end on a folded node re-pointed at the
-     * account's node.
+     * into the account's graph, and the account's own edges to a folded node;
+     * an end on a folded node is re-pointed at the account's node.
      *
      * @param list<string> $sources
      * @param list<string> $touched
@@ -133,6 +134,22 @@ final class SharedGraphClaim
             }
         }
 
+        // The account's own edges to a folded node follow it onto her node
+        // (CodeRabbit, weave#13); another account's edges are never touched.
+        foreach (array_chunk(array_keys($folded), 500) as $chunk) {
+            foreach (['from_id', 'to_id'] as $end) {
+                /** @var list<Edge> $own */
+                $own = $this->edges->query()
+                    ->where(EdgeResource::column('owner_id'), Operator::Equals, $this->ownerId)
+                    ->whereIn(EdgeResource::column($end), $chunk)
+                    ->forUpdate()
+                    ->fetchAllAs(Edge::class, $this->mappers);
+                foreach ($own as $edge) {
+                    $byId[$edge->getId()] = $edge;
+                }
+            }
+        }
+
         foreach ($byId as $edge) {
             $this->moveEdge($edge, $folded[$edge->getFromId()] ?? $edge->getFromId(), $folded[$edge->getToId()] ?? $edge->getToId());
         }
@@ -148,6 +165,7 @@ final class SharedGraphClaim
             ->where(EdgeResource::column('from_id'), Operator::Equals, $from)
             ->where(EdgeResource::column('to_id'), Operator::Equals, $to)
             ->where(EdgeResource::column('relation'), Operator::Equals, $edge->getRelation())
+            ->where(EdgeResource::column('id'), Operator::NotEquals, $edge->getId())
             ->count();
         if ($held > 0 || ($from === $to && $edge->getFromId() !== $edge->getToId())) {
             $this->edges->delete($edge);

@@ -308,8 +308,11 @@ final class GraphStoreOwnerTest extends TestCase
         $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'knows', 100, 'os:assistant');
         $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'asked_about', 100, 'os:weaver');
         $this->site()->addEdge($shared->getId(), $page->getId(), 'mentions', 100, 'os:weaver');
+        // Her own link to the shared copy follows it onto her node (CodeRabbit, weave#13).
+        $note = $anna->upsertNode(NodeKind::Note, 'Call the accountant', [], 'os:assistant');
+        $anna->addEdge($note->getId(), $shared->getId(), 'about', 100, 'os:assistant');
 
-        self::assertSame(5, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'two nodes folded, three edges');
+        self::assertSame(6, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'two nodes folded, three shared edges, her own link');
 
         self::assertNull($this->site()->node($shared->getId()));
         self::assertNull($this->site()->node($sharedYou->getId()));
@@ -324,6 +327,7 @@ final class GraphStoreOwnerTest extends TestCase
             $ownYou->getId() . ' asked_about ' . $own->getId(),
             $ownYou->getId() . ' knows ' . $own->getId(),
             $own->getId() . ' mentions ' . $page->getId(),
+            $note->getId() . ' about ' . $own->getId(),
         ];
         sort($expected);
         self::assertSame($expected, $edges, 'onto her nodes, the edge she held once');
@@ -331,10 +335,16 @@ final class GraphStoreOwnerTest extends TestCase
     }
 
     #[Test]
-    public function a_claim_needs_a_bound_store_and_a_source(): void
+    public function a_claim_needs_a_bound_store_and_named_sources(): void
     {
         $this->site()->upsertNode(NodeKind::Topic, 'Tax report', [], 'os:assistant');
         self::assertSame(0, $this->site()->forOwner('anna')->claimShared([]));
+        try {
+            $this->site()->forOwner('anna')->claimShared(['os:assistant', '']);
+            self::fail('an empty source names nobody\'s rows: refused, not claimed');
+        } catch (\InvalidArgumentException) {
+        }
+        self::assertSame('', $this->site()->ownNodes()[0]->getOwnerId(), 'nothing moved by the refused call');
 
         $this->expectException(\LogicException::class);
         $this->site()->claimShared(['os:assistant']);

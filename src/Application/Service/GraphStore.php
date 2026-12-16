@@ -603,7 +603,12 @@ class GraphStore implements OwnedGraphStoreInterface
         if ($this->ownerId === '') {
             throw new \LogicException('claimShared() moves shared rows into an account\'s graph: bind the store with forOwner() first.');
         }
-        $sources = array_values(array_unique(array_filter($sources, static fn (string $s): bool => $s !== '')));
+        if (in_array('', $sources, true)) {
+            // '' is what a write without a source carries, site mirrors among
+            // them: claiming it would take rows nobody marked as personal.
+            throw new \InvalidArgumentException('claimShared() takes the sources that wrote personal rows; an empty source names nobody\'s rows and is refused.');
+        }
+        $sources = array_values(array_unique($sources));
         if ($sources === []) {
             return 0;
         }

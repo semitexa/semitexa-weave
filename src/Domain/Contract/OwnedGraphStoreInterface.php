@@ -64,6 +64,8 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
      *
      * @param list<string> $sources
      * @throws \LogicException on the unbound store
+     * @throws \InvalidArgumentException on an empty source: '' is what a write
+     *         without a source carries, so it names nobody's personal rows
      * @return int rows moved or folded away, nodes and edges together
      */
     public function claimShared(array $sources): int;
