@@ -289,17 +289,52 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame(0, $bohdan->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'nor does another account\'s');
     }
 
+    /**
+     * A shared node the account has since learned again is folded into the
+     * account's own: left shared it would stay readable by everyone (Fable,
+     * weave#13). Its edges move onto the account's node, an edge between two
+     * folded nodes too, and one the account already holds is dropped.
+     */
     #[Test]
-    public function a_claim_leaves_a_row_the_account_already_holds_and_needs_a_bound_store(): void
+    public function a_shared_row_the_account_already_holds_is_folded_into_its_own(): void
     {
         $anna = $this->site()->forOwner('anna');
         $own = $anna->upsertNode(NodeKind::Topic, 'Tax report', ['mine' => true], 'os:assistant');
+        $ownYou = $anna->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $anna->addEdge($ownYou->getId(), $own->getId(), 'knows', 100, 'os:assistant');
         $shared = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', ['old' => true], 'os:assistant');
+        $sharedYou = $this->site()->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $page = $this->site()->upsertNodeByRef(NodeKind::Topic, 'cms:page:1', 'Pricing', [], 'cms:map');
+        $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'knows', 100, 'os:assistant');
+        $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'asked_about', 100, 'os:weaver');
+        $this->site()->addEdge($shared->getId(), $page->getId(), 'mentions', 100, 'os:weaver');
 
-        self::assertSame(0, $anna->claimShared(['os:assistant']));
+        self::assertSame(5, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']), 'two nodes folded, three edges');
+
+        self::assertNull($this->site()->node($shared->getId()));
+        self::assertNull($this->site()->node($sharedYou->getId()));
+        self::assertSame(['Pricing'], self::sortedTitles($this->site()->forOwner('bohdan')->graph()['nodes']));
         self::assertSame(['mine' => true], $anna->node($own->getId())?->getProperties());
-        self::assertSame('', $this->site()->node($shared->getId())?->getOwnerId());
-        self::assertSame(0, $anna->claimShared([]));
+        $edges = array_map(
+            static fn (Edge $e): string => $e->getFromId() . ' ' . $e->getRelation() . ' ' . $e->getToId(),
+            $anna->graph()['edges'],
+        );
+        sort($edges);
+        $expected = [
+            $ownYou->getId() . ' asked_about ' . $own->getId(),
+            $ownYou->getId() . ' knows ' . $own->getId(),
+            $own->getId() . ' mentions ' . $page->getId(),
+        ];
+        sort($expected);
+        self::assertSame($expected, $edges, 'onto her nodes, the edge she held once');
+        self::assertSame(0, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']));
+    }
+
+    #[Test]
+    public function a_claim_needs_a_bound_store_and_a_source(): void
+    {
+        $this->site()->upsertNode(NodeKind::Topic, 'Tax report', [], 'os:assistant');
+        self::assertSame(0, $this->site()->forOwner('anna')->claimShared([]));
 
         $this->expectException(\LogicException::class);
         $this->site()->claimShared(['os:assistant']);
