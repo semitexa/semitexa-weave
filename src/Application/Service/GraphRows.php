@@ -17,18 +17,22 @@ use Semitexa\Weave\Domain\Model\Node;
  * The owner-aware row access behind {@see GraphStore}: which nodes and edges a
  * store bound to $ownerId reads (its own and the shared graph's, '') and which
  * it changes (its own only). Built per call over the tenant-scoped
- * repositories, so the tenant filter still applies to every query.
+ * repositories, so the tenant filter still applies to every query. Of the
+ * shared graph it can leave out the rows of some sources ($leftOut), those
+ * {@see SharedGraphClaim} would take.
  *
  * @internal
  */
 final class GraphRows
 {
+    /** @param list<string> $leftOut */
     public function __construct(
         private readonly DomainRepository $nodes,
         private readonly DomainRepository $edges,
         private readonly MapperRegistry $mappers,
         private readonly string $ownerId,
         private readonly string $tenantId,
+        private readonly array $leftOut = [],
     ) {
     }
 
@@ -53,13 +57,25 @@ final class GraphRows
                 [$this->tenantId, $this->ownerId, '', $this->tenantId, $this->ownerId, ''],
             );
         }
+        foreach ($this->leftOut as $source) {
+            $query->whereRaw(
+                'from_id NOT IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id = ? AND n.ext_ref IS NULL AND n.source = ?)'
+                . ' AND to_id NOT IN (SELECT n.id FROM weave_node n WHERE n.tenant_id = ? AND n.owner_id = ? AND n.ext_ref IS NULL AND n.source = ?)',
+                [$this->tenantId, '', $source, $this->tenantId, '', $source],
+            );
+        }
 
         return $query->count();
     }
 
     public function visibleNodes(): ResourceModelQuery
     {
-        return $this->nodes->query()->whereIn(NodeResource::column('owner_id'), $this->readableOwners());
+        $query = $this->nodes->query()->whereIn(NodeResource::column('owner_id'), $this->readableOwners());
+        foreach ($this->leftOut as $source) {
+            $query->whereRaw('NOT (owner_id = ? AND ext_ref IS NULL AND source = ?)', ['', $source]);
+        }
+
+        return $query;
     }
 
     public function ownNodes(): ResourceModelQuery
@@ -67,9 +83,15 @@ final class GraphRows
         return $this->nodes->query()->where(NodeResource::column('owner_id'), Operator::Equals, $this->ownerId);
     }
 
+    /** An edge on a node that is left out is among them: {@see withReadableEnds()} and {@see readableEdgeCount()} drop it. */
     public function visibleEdges(): ResourceModelQuery
     {
-        return $this->edges->query()->whereIn(EdgeResource::column('owner_id'), $this->readableOwners());
+        $query = $this->edges->query()->whereIn(EdgeResource::column('owner_id'), $this->readableOwners());
+        foreach ($this->leftOut as $source) {
+            $query->whereRaw('NOT (owner_id = ? AND source = ?)', ['', $source]);
+        }
+
+        return $query;
     }
 
     /** One node this store reads (its own or the shared graph's), by id. */
@@ -196,6 +218,21 @@ final class GraphRows
         return array_values(array_filter(
             $edges,
             static fn (Edge $edge): bool => isset($readable[$edge->getFromId()], $readable[$edge->getToId()]),
+        ));
+    }
+
+    /**
+     * The edges with both ends among these nodes, without another look at the database.
+     *
+     * @param list<Edge> $edges
+     * @param array<string, Node> $nodes by id
+     * @return list<Edge>
+     */
+    public static function among(array $edges, array $nodes): array
+    {
+        return array_values(array_filter(
+            $edges,
+            static fn (Edge $edge): bool => isset($nodes[$edge->getFromId()], $nodes[$edge->getToId()]),
         ));
     }
 

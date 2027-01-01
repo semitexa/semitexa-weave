@@ -334,6 +334,45 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame(0, $anna->claimShared(['os:self', 'os:assistant', 'os:weaver']));
     }
 
+    /** What people told the assistant before graphs were per account is nobody else's to read until somebody claims it. */
+    #[Test]
+    public function an_account_can_leave_out_what_nobody_has_claimed_yet(): void
+    {
+        $sources = ['os:self', 'os:assistant'];
+        $self = $this->site()->upsertNode(NodeKind::Person, 'You', [], 'os:self');
+        $fact = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', [], 'os:assistant');
+        $page = $this->site()->upsertNodeByRef(NodeKind::Topic, 'cms:page:1', 'Tax pricing', [], 'os:assistant');
+        $map = $this->site()->upsertNode(NodeKind::Topic, 'Tax home', [], 'cms:map');
+        $this->site()->addEdge($self->getId(), $fact->getId(), 'knows', 100, 'os:assistant');
+        $this->site()->addEdge($fact->getId(), $map->getId(), 'about', 100, 'cms:map');
+        $this->site()->addEdge($map->getId(), $page->getId(), 'told', 100, 'os:assistant');
+        $this->site()->addEdge($page->getId(), $map->getId(), 'links', 100, 'cms:map');
+
+        $bohdan = $this->site()->withoutShared($sources)->forOwner('bohdan');
+        $note = $bohdan->upsertNode(NodeKind::Note, 'Tax call', [], 'os:assistant');
+        $link = $bohdan->addEdge($note->getId(), $map->getId(), 'about', 100, 'os:assistant');
+        $names = ['Tax call', 'Tax home', 'Tax pricing'];
+
+        self::assertSame($names, self::sortedTitles($bohdan->graph()['nodes']), 'his own of the same source, and the site\'s mirrors');
+        self::assertSame($names, self::sortedTitles($bohdan->search('tax')));
+        self::assertEqualsCanonicalizing(['about', 'links'], array_map(static fn (Edge $e): string => $e->getRelation(), $bohdan->graph()['edges']));
+        self::assertSame(['nodes' => 3, 'edges' => 2], $bohdan->counts());
+        self::assertSame([null, null], [$bohdan->node($self->getId()), $bohdan->node($fact->getId())]);
+        self::assertEqualsCanonicalizing([$link->getId()], array_map(
+            static fn (Edge $e): string => $e->getId(),
+            array_filter($bohdan->subgraph($map->getId(), 2)['edges'], static fn (Edge $e): bool => $e->getRelation() === 'about'),
+        ));
+        self::assertSame(4, $this->site()->forOwner('bohdan')->withoutShared([])->counts()['nodes'] - 1, 'nothing named, nothing left out');
+
+        $anna = $this->site()->withoutShared($sources)->forOwner('anna');
+        self::assertSame(5, $anna->claimShared($sources), 'hers to claim all the same');
+        self::assertSame(['Tax home', 'Tax pricing', 'Tax report', 'You'], self::sortedTitles($anna->graph()['nodes']));
+        self::assertSame($names, self::sortedTitles($bohdan->graph()['nodes']));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->site()->withoutShared(['']);
+    }
+
     #[Test]
     public function a_claim_needs_a_bound_store_and_named_sources(): void
     {
