@@ -38,6 +38,19 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
      */
     public function forOwner(string $ownerId): self;
 
+    /**
+     * A copy of this store that leaves out the shared rows {@see claimShared()}
+     * would take for these sources: nodes with one of them and no ref, edges
+     * with one of them, and every edge on such a node. They are what one person
+     * told an assistant before graphs were per account, and until somebody
+     * claims them nobody else is to read them. Writes go to the same rows as
+     * before, but addEdge() knows no node that is left out.
+     *
+     * @param list<string> $sources
+     * @throws \InvalidArgumentException on an empty source, as claimShared()
+     */
+    public function withoutShared(array $sources): self;
+
     /** The account this store is bound to; '' when it is the shared graph. */
     public function ownerId(): string;
 

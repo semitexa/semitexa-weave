@@ -44,6 +44,19 @@ final class SharedGraphClaim
 
     /**
      * @param list<string> $sources
+     * @return list<string> each once
+     */
+    public static function named(array $sources): array
+    {
+        if (in_array('', $sources, true)) { // what a write without a source carries, site mirrors among them
+            throw new \InvalidArgumentException('Name the sources that wrote personal rows; an empty source names nobody\'s rows and is refused.');
+        }
+
+        return array_values(array_unique($sources));
+    }
+
+    /**
+     * @param list<string> $sources
      * @return int rows moved or folded away, nodes and edges together
      */
     public function run(array $sources): int

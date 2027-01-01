@@ -63,6 +63,9 @@ class GraphStore implements OwnedGraphStoreInterface
     /** The account this store is bound to; '' is the site's shared graph. */
     private string $ownerId = '';
 
+    /** @var list<string> sources whose shared rows this store does not read ({@see withoutShared()}) */
+    private array $leftOut = [];
+
     /**
      * The shape an account id must have to name a graph. The owner column
      * compares under the table's case- and accent-insensitive collation, where
@@ -81,6 +84,14 @@ class GraphStore implements OwnedGraphStoreInterface
         $bound->ownerId = $ownerId;
 
         return $bound;
+    }
+
+    public function withoutShared(array $sources): static
+    {
+        $copy = clone $this;
+        $copy->leftOut = SharedGraphClaim::named($sources);
+
+        return $copy;
     }
 
     public function ownerId(): string
@@ -420,10 +431,7 @@ class GraphStore implements OwnedGraphStoreInterface
             }
         }
         // An edge only with both ends readable here: a node another account took keeps its id out of sight.
-        $edges = array_values(array_filter(
-            $edges,
-            static fn (Edge $edge): bool => isset($nodeMap[$edge->getFromId()], $nodeMap[$edge->getToId()]),
-        ));
+        $edges = GraphRows::among($edges, $nodeMap);
 
         return ['node' => $nodeMap[$nodeId], 'edges' => $edges, 'neighbors' => $neighbors];
     }
@@ -469,14 +477,9 @@ class GraphStore implements OwnedGraphStoreInterface
         // This subsumes the old per-node BFS edge collection AND the rim
         // cross-link sweep (edges between two included nodes reached via other
         // paths); dangling edges to non-existent nodes are naturally excluded.
-        $edges = [];
-        foreach ($this->rows()->visibleEdgesTouching(array_keys($nodes)) as $edge) {
-            if (isset($nodes[$edge->getFromId()]) && isset($nodes[$edge->getToId()])) {
-                $edges[$edge->getId()] = $edge;
-            }
-        }
+        $edges = GraphRows::among($this->rows()->visibleEdgesTouching(array_keys($nodes)), $nodes);
 
-        return ['nodes' => array_values($nodes), 'edges' => array_values($edges)];
+        return ['nodes' => array_values($nodes), 'edges' => $edges];
     }
 
     /**
@@ -606,10 +609,7 @@ class GraphStore implements OwnedGraphStoreInterface
         if ($this->ownerId === '') {
             throw new \LogicException('claimShared() moves shared rows into an account\'s graph: bind the store with forOwner() first.');
         }
-        if (in_array('', $sources, true)) { // what a write without a source carries, site mirrors among them
-            throw new \InvalidArgumentException('claimShared() takes the sources that wrote personal rows; an empty source names nobody\'s rows and is refused.');
-        }
-        $sources = array_values(array_unique($sources));
+        $sources = SharedGraphClaim::named($sources);
         if ($sources === []) {
             return 0;
         }
@@ -628,7 +628,8 @@ class GraphStore implements OwnedGraphStoreInterface
         }
 
         /** @var list<Node> */
-        return $this->rows()->ownNodes()
+        return $this->rows()->visibleNodes()
+            ->where(NodeResource::column('owner_id'), Operator::Equals, $this->ownerId)
             ->orderBy(NodeResource::column('updated_at'), Direction::Desc)
             ->limit($limit)
             ->fetchAllAs(Node::class, $this->mapperRegistry());
@@ -645,7 +646,7 @@ class GraphStore implements OwnedGraphStoreInterface
     /** This store's owner-aware row access, over the tenant's repositories. */
     private function rows(): GraphRows
     {
-        return new GraphRows($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId, $this->currentTenantId());
+        return new GraphRows($this->nodes(), $this->edges(), $this->mapperRegistry(), $this->ownerId, $this->currentTenantId(), $this->leftOut);
     }
 
     private function nodes(): DomainRepository
