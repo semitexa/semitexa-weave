@@ -70,7 +70,8 @@ interface OwnedGraphStoreInterface extends GraphStoreInterface
      * and no ref (a ref mirrors a site record and stays shared), and shared
      * edges that carry one of the sources or touch a node moved. A shared
      * node whose key the account already holds is folded into the account's
-     * node (its edges re-pointed, the shared row removed) and a shared edge
+     * node (its edges re-pointed, the properties the account's has not added,
+     * the shared row removed) and a shared edge
      * the account already holds is removed, so nothing personal stays shared
      * and a second call moves nothing. One transaction, the shared rows read
      * under a lock, the ambient tenant only.

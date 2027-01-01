@@ -22,7 +22,7 @@ use Semitexa\Weave\Domain\Model\Node;
  * An edge is taken when it is shared and either carries one of the sources or
  * touches a node taken here. A shared node whose key the account already holds
  * (it learned the same thing again since) is folded into the account's node:
- * its edges move onto that node and the shared row goes, so nothing personal
+ * its edges and the properties the account's has not move onto that node and the shared row goes, so nothing personal
  * stays readable by others (Fable, weave#13); a shared edge the account already
  * holds is dropped the same way. A second run finds nothing left.
  *
@@ -98,25 +98,37 @@ final class SharedGraphClaim
                 ->forUpdate() // the fold target cannot be removed under the claim (CodeRabbit, weave#13)
                 ->fetchOneAs(Node::class, $this->mappers);
             if ($held instanceof Node) {
+                // What only the shared row knew goes with it otherwise; where both say something, the account's own word stands.
+                $this->keep($held, array_merge($node->getProperties(), $held->getProperties()));
                 $folded[$node->getId()] = $held->getId();
                 continue;
             }
-            $this->nodes->update(new Node(
-                id: $node->getId(),
-                kind: $node->getKind(),
-                title: $node->getTitle(),
-                properties: $node->getProperties(),
-                source: $node->getSource(),
-                createdAt: $node->getCreatedAt(),
-                updatedAt: $node->getUpdatedAt(),
-                ref: null,
-                tenantId: $node->getTenantId(),
-                ownerId: $this->ownerId,
-            ));
+            $this->keep($node, $node->getProperties());
             $taken[] = $node->getId();
         }
 
         return [$taken, $folded];
+    }
+
+    /**
+     * $node as the account's own, with these properties.
+     *
+     * @param array<string, mixed> $properties
+     */
+    private function keep(Node $node, array $properties): void
+    {
+        $this->nodes->update(new Node(
+            id: $node->getId(),
+            kind: $node->getKind(),
+            title: $node->getTitle(),
+            properties: $properties,
+            source: $node->getSource(),
+            createdAt: $node->getCreatedAt(),
+            updatedAt: $node->getUpdatedAt(),
+            ref: $node->getRef(),
+            tenantId: $node->getTenantId(),
+            ownerId: $this->ownerId,
+        ));
     }
 
     /**

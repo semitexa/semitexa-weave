@@ -323,8 +323,9 @@ final class GraphStoreOwnerTest extends TestCase
     /**
      * A shared node the account has since learned again is folded into the
      * account's own: left shared it would stay readable by everyone (Fable,
-     * weave#13). Its edges move onto the account's node, an edge between two
-     * folded nodes too, and one the account already holds is dropped.
+     * weave#13). Its edges and what only it knew move onto the account's node,
+     * an edge between two folded nodes too, and one the account already holds
+     * is dropped.
      */
     #[Test]
     public function a_shared_row_the_account_already_holds_is_folded_into_its_own(): void
@@ -333,7 +334,7 @@ final class GraphStoreOwnerTest extends TestCase
         $own = $anna->upsertNode(NodeKind::Topic, 'Tax report', ['mine' => true], 'os:assistant');
         $ownYou = $anna->upsertNode(NodeKind::Person, 'You', [], 'os:self');
         $anna->addEdge($ownYou->getId(), $own->getId(), 'knows', 100, 'os:assistant');
-        $shared = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', ['old' => true], 'os:assistant');
+        $shared = $this->site()->upsertNode(NodeKind::Topic, 'Tax report', ['mine' => false, 'old' => true], 'os:assistant');
         $sharedYou = $this->site()->upsertNode(NodeKind::Person, 'You', [], 'os:self');
         $page = $this->site()->upsertNodeByRef(NodeKind::Topic, 'cms:page:1', 'Pricing', [], 'cms:map');
         $this->site()->addEdge($sharedYou->getId(), $shared->getId(), 'knows', 100, 'os:assistant');
@@ -348,7 +349,7 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertNull($this->site()->node($shared->getId()));
         self::assertNull($this->site()->node($sharedYou->getId()));
         self::assertSame(['Pricing'], self::sortedTitles($this->site()->forOwner('bohdan')->graph()['nodes']));
-        self::assertSame(['mine' => true], $anna->node($own->getId())?->getProperties());
+        self::assertEquals(['mine' => true, 'old' => true], $anna->node($own->getId())?->getProperties(), 'what only the old one knew, and her word where both speak');
         $edges = array_map(
             static fn (Edge $e): string => $e->getFromId() . ' ' . $e->getRelation() . ' ' . $e->getToId(),
             $anna->graph()['edges'],
