@@ -14,3 +14,4 @@ It begins after 2026.12.16.0831; what earlier releases changed is in their tags 
 
 ### Fixed
 - `mergeNodes()` joins two nodes whole or not at all. A failure half way lost a relation of the node that goes, or left both nodes with the relations moved.
+- `claimShared()` keeps the properties of a shared node that the account already has one of: those the account's node has not go onto it, where they were lost with the shared row.
