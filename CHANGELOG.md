@@ -11,3 +11,6 @@ It begins after 2026.12.16.0831; what earlier releases changed is in their tags 
 
 ### Added
 - `OwnedGraphStoreInterface::withoutShared($sources)`: a copy of the store that does not read the shared rows `claimShared($sources)` would take. What people told an assistant before graphs were per account stays unread by others until somebody claims it. A class of your own that implements the interface needs the method.
+
+### Fixed
+- `mergeNodes()` joins two nodes whole or not at all. A failure half way lost a relation of the node that goes, or left both nodes with the relations moved.

@@ -171,6 +171,37 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertSame(['nodes' => 1, 'edges' => 0], $anna->counts());
     }
 
+    /** An edge is deleted before it is written anew on the node that stays: a failure between the two lost it. */
+    #[Test]
+    public function two_nodes_are_joined_whole_or_not_at_all(): void
+    {
+        $graph = $this->site();
+        $keep = $graph->upsertNode(NodeKind::Topic, 'Alpha');
+        $drop = $graph->upsertNode(NodeKind::Topic, 'Omega', ['colour' => 'red']);
+        $other = $graph->upsertNode(NodeKind::Topic, 'Gamma');
+        $edge = $graph->addEdge($drop->getId(), $other->getId(), 'relates_to');
+        $refusals = ['BEFORE INSERT ON weave_edge', 'BEFORE UPDATE ON weave_node', 'BEFORE DELETE ON weave_node'];
+        foreach ($refusals as $when) {
+            $this->orm->getAdapter()->execute("CREATE TRIGGER refuses {$when} BEGIN SELECT RAISE(ABORT, 'the database is away'); END");
+            try {
+                $graph->mergeNodes($keep->getId(), $drop->getId());
+                self::fail("nothing was refused {$when}");
+            } catch (\Throwable $e) {
+                self::assertStringContainsString('the database is away', $e->getMessage() . $e->getPrevious()?->getMessage());
+            }
+            $this->orm->getAdapter()->execute('DROP TRIGGER refuses');
+
+            self::assertSame([$edge->getId()], array_map(static fn (Edge $e): string => $e->getId(), $graph->neighborhood($drop->getId())['edges']), $when);
+            self::assertSame([], $graph->neighborhood($keep->getId())['edges'], $when);
+            self::assertSame([], $graph->node($keep->getId())?->getProperties(), $when);
+        }
+
+        $graph->mergeNodes($keep->getId(), $drop->getId());
+
+        self::assertSame(['Gamma'], self::titles($graph->neighborhood($keep->getId())['neighbors']));
+        self::assertNull($graph->node($drop->getId()));
+    }
+
     /**
      * A node that moves from the shared graph to one account (the OS hands its
      * pre-owner nodes over) keeps the edges others drew to it out of their sight.

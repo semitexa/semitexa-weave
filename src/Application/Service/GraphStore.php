@@ -219,44 +219,44 @@ class GraphStore implements OwnedGraphStoreInterface
      */
     public function mergeNodes(string $keepId, string $dropId): void
     {
-        if ($keepId === $dropId) {
-            return;
-        }
         // Both must be this store's own: a bound store never folds a shared or
         // another account's node into its own, nor its own into one of those.
         $keep = $this->rows()->ownNode($keepId);
         $drop = $this->rows()->ownNode($dropId);
-        if (!$keep instanceof Node || !$drop instanceof Node) {
+        if ($keepId === $dropId || !$keep instanceof Node || !$drop instanceof Node) {
             return;
         }
 
-        // Every edge on the dropped node moves, whoever's it is (a shared node
-        // merged by the site carries edges accounts drew to it); each keeps its owner.
-        foreach ($this->rows()->allEdgesTouching([$dropId]) as $edge) {
-            $newFrom = $edge->getFromId() === $dropId ? $keepId : $edge->getFromId();
-            $newTo = $edge->getToId() === $dropId ? $keepId : $edge->getToId();
-            $this->edges()->delete($edge);
-            if ($newFrom === $newTo || !$this->rows()->nodeExists($newFrom === $keepId ? $newTo : $newFrom)) {
-                continue; // a self-loop carries no information, nor does an edge whose other end is no node here
+        // Whole or not at all: an edge is deleted before it is written anew, and a failure between the two would lose it.
+        $this->orm()->getTransactionManager()->run(function () use ($keep, $drop, $keepId, $dropId): void {
+            // Every edge on the dropped node moves, whoever's it is (a shared node
+            // merged by the site carries edges accounts drew to it); each keeps its owner.
+            foreach ($this->rows()->allEdgesTouching([$dropId]) as $edge) {
+                $newFrom = $edge->getFromId() === $dropId ? $keepId : $edge->getFromId();
+                $newTo = $edge->getToId() === $dropId ? $keepId : $edge->getToId();
+                $this->edges()->delete($edge);
+                if ($newFrom === $newTo || !$this->rows()->nodeExists($newFrom === $keepId ? $newTo : $newFrom)) {
+                    continue; // a self-loop carries no information, nor does an edge whose other end is no node here
+                }
+                // storeEdge() dedups on (owner, from, to, relation), so collisions collapse.
+                $this->storeEdge($newFrom, $newTo, $edge->getRelation(), $edge->getWeight(), $edge->getSource(), $edge->getOwnerId());
             }
-            // storeEdge() dedups on (owner, from, to, relation), so collisions collapse.
-            $this->storeEdge($newFrom, $newTo, $edge->getRelation(), $edge->getWeight(), $edge->getSource(), $edge->getOwnerId());
-        }
 
-        $now = new \DateTimeImmutable();
-        $this->nodes()->update(new Node(
-            id: $keep->getId(),
-            kind: $keep->getKind(),
-            title: $keep->getTitle(),
-            properties: array_merge($drop->getProperties(), $keep->getProperties()),
-            source: $keep->getSource() !== '' ? $keep->getSource() : $drop->getSource(),
-            createdAt: $keep->getCreatedAt(),
-            updatedAt: $now,
-            ref: $keep->getRef(),
-            tenantId: $this->currentTenantId(),
-            ownerId: $keep->getOwnerId(),
-        ));
-        $this->nodes()->delete($drop);
+            $now = new \DateTimeImmutable();
+            $this->nodes()->update(new Node(
+                id: $keep->getId(),
+                kind: $keep->getKind(),
+                title: $keep->getTitle(),
+                properties: array_merge($drop->getProperties(), $keep->getProperties()),
+                source: $keep->getSource() !== '' ? $keep->getSource() : $drop->getSource(),
+                createdAt: $keep->getCreatedAt(),
+                updatedAt: $now,
+                ref: $keep->getRef(),
+                tenantId: $this->currentTenantId(),
+                ownerId: $keep->getOwnerId(),
+            ));
+            $this->nodes()->delete($drop);
+        });
     }
 
     public function addEdge(string $fromId, string $toId, string $relation, int $weight = 100, string $source = ''): Edge
