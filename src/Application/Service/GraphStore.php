@@ -628,7 +628,8 @@ class GraphStore implements OwnedGraphStoreInterface
         }
 
         /** @var list<Node> */
-        return $this->rows()->ownNodes()
+        return $this->rows()->visibleNodes()
+            ->where(NodeResource::column('owner_id'), Operator::Equals, $this->ownerId)
             ->orderBy(NodeResource::column('updated_at'), Direction::Desc)
             ->limit($limit)
             ->fetchAllAs(Node::class, $this->mapperRegistry());

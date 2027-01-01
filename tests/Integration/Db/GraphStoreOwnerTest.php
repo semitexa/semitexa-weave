@@ -358,6 +358,12 @@ final class GraphStoreOwnerTest extends TestCase
         self::assertEqualsCanonicalizing(['about', 'links'], array_map(static fn (Edge $e): string => $e->getRelation(), $bohdan->graph()['edges']));
         self::assertSame(['nodes' => 3, 'edges' => 2], $bohdan->counts());
         self::assertSame([null, null], [$bohdan->node($self->getId()), $bohdan->node($fact->getId())]);
+        self::assertSame(['Tax home', 'Tax pricing'], self::sortedTitles($this->site()->withoutShared($sources)->ownNodes()), 'the unbound store too');
+        try {
+            $bohdan->addEdge($note->getId(), $fact->getId(), 'about');
+            self::fail('a node that is left out is no end of an edge');
+        } catch (UnknownNodeException) {
+        }
         self::assertEqualsCanonicalizing([$link->getId()], array_map(
             static fn (Edge $e): string => $e->getId(),
             array_filter($bohdan->subgraph($map->getId(), 2)['edges'], static fn (Edge $e): bool => $e->getRelation() === 'about'),
